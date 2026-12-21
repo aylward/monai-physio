@@ -5,7 +5,7 @@ name: CI
 # Test organization:
 # - Unit tests: Run on all PRs and pushes, cross-platform (Ubuntu + Windows), multiple Python versions
 # - Integration tests: Run with external data, Ubuntu only
-# - GPU tests: Self-hosted runners with CUDA support
+# - GPU tests: Isolated Linux (WSL2) self-hosted runner with CUDA support
 # - Code quality: Linting and formatting checks
 #
 # Test markers (gated by opt-in pytest flags; default = skip):
@@ -142,18 +142,33 @@ jobs:
         retention-days: 7
 
   # ============================================================================
-  # GPU Tests (Self-hosted runners with CUDA)
+  # GPU Tests (isolated Linux/WSL2 self-hosted runner with CUDA)
   # ============================================================================
   # NOTE: GPU tests are DISABLED for automatic runs because they wait indefinitely
   # if no self-hosted runner is available. Enable manually via workflow_dispatch
   # or by setting the 'run-gpu-tests' label on the PR.
   gpu-tests:
     name: GPU Tests
-    runs-on: [self-hosted, Windows, X64, gpu]
+    runs-on: [self-hosted, Linux, X64, gpu]
     needs: unit-tests
     timeout-minutes: 30
-    # Only run GPU tests on manual trigger or if 'run-gpu-tests' label is present
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-gpu-tests')
+    # Only run GPU tests on manual trigger, or for a pull request that carries
+    # the 'run-gpu-tests' label and was opened by the runner's owner: anything
+    # else would run another person's code on the self-hosted runner. A pull
+    # request can edit this file, so the repository's "Require approval for
+    # all external contributors" setting is what stops an outside pull request
+    # from removing this condition.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.user.login == 'aylward' &&
+       contains(github.event.pull_request.labels.*.name, 'run-gpu-tests'))
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The runner is ephemeral but its disk is not: the uv cache lives outside
+      # the wiped workspace and RUNNER_TEMP, so wheels are fetched once.
+      UV_CACHE_DIR: /home/runner/.cache/uv
 
     steps:
     - name: Checkout code
@@ -161,29 +176,30 @@ jobs:
       with:
         lfs: true
 
-    - name: Create venv in RUNNER_TEMP
-      # Python 3.13, the interpreter installed on the runner and the one
-      # nightly-health.yml uses. The unit-tests matrix covers 3.11 and 3.12
-      # on CPU.
-      run: |
-        & "C:\actions-runner\python\WPy64-3.13.12.0\python\python.exe" -m venv "$env:RUNNER_TEMP\monai-physio-venv"
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        echo "$env:RUNNER_TEMP\monai-physio-venv\Scripts" >> $env:GITHUB_PATH
-
     - name: Check GPU availability
-      run: nvidia-smi
-
-    - name: Cache uv packages
-      uses: actions/cache@v4
-      with:
-        path: ~\AppData\Local\uv\cache
-        key: ${{ runner.os }}-uv-${{ hashFiles('pyproject.toml') }}
-        restore-keys: |
-          ${{ runner.os }}-uv-
-
-    - name: Upgrade pip and build tools
+      # WSL2 exposes the Windows driver's nvidia-smi under /usr/lib/wsl/lib,
+      # which is not on the runner service's PATH. Add it for later steps and
+      # call it by path here, since GITHUB_PATH only applies to later steps.
       run: |
-        python -m pip install --upgrade pip setuptools wheel uv
+        set -euo pipefail
+        echo "/usr/lib/wsl/lib" >> "$GITHUB_PATH"
+        /usr/lib/wsl/lib/nvidia-smi
+
+    - name: Create venv in RUNNER_TEMP
+      # Python 3.13, the interpreter nightly-health.yml also uses. The
+      # unit-tests matrix covers 3.11 and 3.12 on CPU. uv uses a matching system
+      # python3 if there is one and otherwise downloads a standalone build
+      # (github.com). VIRTUAL_ENV makes the later "uv pip install" target
+      # this venv.
+      run: |
+        set -euo pipefail
+        uv venv --python 3.13 "$RUNNER_TEMP/monai-physio-venv"
+        echo "VIRTUAL_ENV=$RUNNER_TEMP/monai-physio-venv" >> "$GITHUB_ENV"
+        echo "$RUNNER_TEMP/monai-physio-venv/bin" >> "$GITHUB_PATH"
+
+    # The uv cache is not restored through actions/cache: it persists on the
+    # runner disk (UV_CACHE_DIR above), so a second copy in the Actions cache
+    # would only add a download.
 
     - name: Install package with test dependencies
       # The installation guide's sequence: CUDA PyTorch, then cuDSS (the Warp
@@ -191,22 +207,22 @@ jobs:
       # MeshGraphNet uses monai-physio's pure-PyTorch scatter.
       # torch and torchvision come from the cu132 index together, so
       # torchvision is not resolved from PyPI against another CUDA runtime.
-      # Invoke via python -m uv so uv targets the active venv interpreter.
+      # uv installs into the venv named by VIRTUAL_ENV.
       run: |
-        python -m uv pip install "torch<2.16" torchvision --index-url https://download.pytorch.org/whl/cu132
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        python -m uv pip install nvidia-cudss-cu13
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        python -m uv pip install -e ".[dev]"
+        set -euo pipefail
+        uv pip install "torch<2.16" torchvision --index-url https://download.pytorch.org/whl/cu132
+        uv pip install nvidia-cudss-cu13
+        uv pip install -e ".[dev]"
 
     - name: Install FireANTs
       # --no-deps: FireANTs pins would otherwise override the CUDA torch stack.
       run: |
-        python -m uv pip install fireants --no-deps
+        uv pip install fireants --no-deps
 
     - name: Assert CUDA is accessible
       run: |
-        python -c "
+        set -euo pipefail
+        python - <<'PY'
         import sys, torch
         print(f'PyTorch {torch.__version__}  |  CUDA toolkit {torch.version.cuda}')
         if not torch.cuda.is_available():
@@ -217,11 +233,11 @@ jobs:
             print('ERROR: torch.cuda.device_count() == 0', file=sys.stderr)
             sys.exit(1)
         print(f'OK: {n} GPU(s) visible to PyTorch')
-        "
+        PY
 
     - name: List installed packages
       run: |
-        pip list
+        uv pip list
 
     - name: Run GPU tests
       # A pre-merge gate, so it runs the GPU buckets only and finishes inside
@@ -232,18 +248,20 @@ jobs:
       # --require-tutorial-data turns missing data into a failure rather than a
       # skip, so this job cannot report green having run nothing.
       run: |
+        set -euo pipefail
         pytest tests/ -v --run-gpu --run-physicsnemo --require-tutorial-data --max-test-seconds=600 --timeout=1800 --cov=monai_physio --cov-report=xml --cov-report=term --cov-report=html
       env:
         CUDA_VISIBLE_DEVICES: 0
         # The datasets, the results and the trained networks live outside the
-        # checkout, which actions/checkout wipes on every run. Each root has a
-        # "test" subtree that this suite reads and writes, so a CI run never
-        # touches a full run's files. Unset, each falls back to its in-repo
-        # default; see data/README.md. These are the same paths
+        # checkout, which actions/checkout wipes on every run (the runner is
+        # ephemeral, but /home/runner/monai-physio persists across jobs). Each
+        # root has a "test" subtree that this suite reads and writes, so a CI
+        # run never touches a full run's files. Unset, each falls back to its
+        # in-repo default; see data/README.md. These are the same paths
         # nightly-health.yml uses, because both jobs run on this same runner.
-        MONAI_PHYSIO_INPUT_DATA_DIR: D:\MONAI-Physio\nightly-runner\data
-        MONAI_PHYSIO_OUTPUT_DATA_DIR: D:\MONAI-Physio\nightly-runner\output
-        MONAI_PHYSIO_WEIGHTS_DIR: D:\MONAI-Physio\nightly-runner\network_weights
+        MONAI_PHYSIO_INPUT_DATA_DIR: /home/runner/monai-physio/data
+        MONAI_PHYSIO_OUTPUT_DATA_DIR: /home/runner/monai-physio/output
+        MONAI_PHYSIO_WEIGHTS_DIR: /home/runner/monai-physio/network_weights
 
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v4

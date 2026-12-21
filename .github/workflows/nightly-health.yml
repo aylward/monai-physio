@@ -1,6 +1,7 @@
 name: Nightly Health
 
-# Run the full test suite (including tutorials) on the GPU runner every night.
+# Run the full test suite (including tutorials) on the isolated Linux (WSL2) GPU
+# runner every night.
 #
 # Schedule: 07:00 UTC daily ≈ 02:00 EST / 03:00 EDT
 #
@@ -36,11 +37,11 @@ permissions:
 
 jobs:
   # ──────────────────────────────────────────────────────────────────────────
-  # 1. Run the full test suite on the GPU Windows runner
+  # 1. Run the full test suite on the isolated Linux (WSL2) GPU runner
   # ──────────────────────────────────────────────────────────────────────────
   health-tests:
     name: Health Tests (GPU)
-    runs-on: [self-hosted, Windows, X64, gpu]
+    runs-on: [self-hosted, Linux, X64, gpu]
     timeout-minutes: 360
     # A failing nightly run is informational, so the job must not turn the
     # whole run red. The "Fail the job" gate step below still fails this job,
@@ -50,6 +51,15 @@ jobs:
     # computed from the step outcomes, which job-level continue-on-error leaves
     # intact, and the job's artifacts are uploaded before the gate step.
     continue-on-error: true
+
+    env:
+      # The runner is ephemeral but its disk is not: the uv cache lives outside
+      # the wiped workspace and RUNNER_TEMP, so wheels are fetched once.
+      UV_CACHE_DIR: /home/runner/.cache/uv
+
+    defaults:
+      run:
+        shell: bash
 
     outputs:
       # Captures the pytest steps' combined outcome (success / failure) for
@@ -64,23 +74,32 @@ jobs:
           lfs: true
 
       - name: Check GPU availability
-        run: nvidia-smi
+        # WSL2 exposes the Windows driver's nvidia-smi under /usr/lib/wsl/lib,
+        # which is not on the runner service's PATH. Add it for later steps and
+        # call it by path here, since GITHUB_PATH only applies to later steps.
+        run: |
+          set -euo pipefail
+          echo "/usr/lib/wsl/lib" >> "$GITHUB_PATH"
+          /usr/lib/wsl/lib/nvidia-smi
 
       - name: Create venv in RUNNER_TEMP
         # The newest interpreter the project supports, so this job catches a
         # dependency shipping no wheel for it. ci.yml's gpu-tests uses the same
-        # interpreter; its unit-tests matrix covers 3.11 and 3.12 on CPU.
+        # interpreter; its unit-tests matrix covers 3.11 and 3.12 on CPU. uv
+        # uses a matching system
+        # python3 if there is one and otherwise downloads a standalone build
+        # (github.com); a downloaded interpreter is kept in uv's own data
+        # directory on the runner disk. VIRTUAL_ENV makes the later
+        # "uv pip install" target this venv.
         run: |
-          & "C:\actions-runner\python\WPy64-3.13.12.0\python\python.exe" -m venv "$env:RUNNER_TEMP\monai-physio-venv"
-          echo "$env:RUNNER_TEMP\monai-physio-venv\Scripts" >> $env:GITHUB_PATH
+          set -euo pipefail
+          uv venv --python 3.13 "$RUNNER_TEMP/monai-physio-venv"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/monai-physio-venv" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/monai-physio-venv/bin" >> "$GITHUB_PATH"
 
-      - name: Cache uv packages
-        uses: actions/cache@v4
-        with:
-          path: ~\AppData\Local\uv\cache
-          key: ${{ runner.os }}-uv-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-uv-
+      # The uv cache is not restored through actions/cache: it persists on the
+      # runner disk (UV_CACHE_DIR above), so a second copy in the Actions cache
+      # would only add a download.
 
       - name: Cache test data
         uses: actions/cache@v4
@@ -92,8 +111,8 @@ jobs:
           restore-keys: |
             test-data-
 
-      - name: Install uv and package
-        # Invoke via python -m uv so uv targets the active venv interpreter.
+      - name: Install package
+        # uv installs into the venv named by VIRTUAL_ENV.
         # The installation guide's sequence: CUDA PyTorch, then cuDSS (the Warp
         # flow solvers), then the package with every extra. No wheel is built:
         # MeshGraphNet uses monai-physio's pure-PyTorch scatter.
@@ -102,25 +121,17 @@ jobs:
         # torchvision is not resolved from PyPI against a different CUDA
         # runtime than torch. --index-url (not --index) replaces PyPI for this
         # command and matches the flag used in .readthedocs.yaml.
-        #
-        # PowerShell does not abort a multi-line run block when a native command
-        # exits non-zero, so each install is checked explicitly. Otherwise a
-        # failed prerequisite install is masked by the error it causes later.
         run: |
-          python -m pip install --upgrade pip uv
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m uv pip install "torch<2.16" torchvision --index-url https://download.pytorch.org/whl/cu132
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m uv pip install nvidia-cudss-cu13
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m uv pip install -e ".[dev]"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m uv pip install fireants --no-deps
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          set -euo pipefail
+          uv pip install "torch<2.16" torchvision --index-url https://download.pytorch.org/whl/cu132
+          uv pip install nvidia-cudss-cu13
+          uv pip install -e ".[dev]"
+          uv pip install fireants --no-deps
 
       - name: Assert CUDA is accessible
         run: |
-          python -c "
+          set -euo pipefail
+          python - <<'PY'
           import sys, torch
           print(f'PyTorch {torch.__version__}  |  CUDA toolkit {torch.version.cuda}')
           if not torch.cuda.is_available():
@@ -131,10 +142,10 @@ jobs:
               print('ERROR: torch.cuda.device_count() == 0', file=sys.stderr)
               sys.exit(1)
           print(f'OK: {n} GPU(s) visible to PyTorch')
-          "
+          PY
 
-      # The suite runs in two invocations rather than one. pytest-timeout on
-      # Windows can only kill the whole process, so a single overrunning
+      # The suite runs in two invocations rather than one. pytest-timeout
+      # can only kill the whole process, so a single overrunning
       # tutorial used to take the JUnit XML, the coverage and every other
       # test's result with it, leaving the dashboard nothing to render.
       # Splitting the runs bounds that blast radius to one of them, and the
@@ -150,27 +161,29 @@ jobs:
         id: run-core-tests
         continue-on-error: true
         run: |
-          pytest tests/ --ignore=tests/test_tutorials.py -v `
-            --run-all --require-tutorial-data `
-            --max-test-seconds=400 `
-            --timeout=900 `
-            --cov=monai_physio `
-            --cov-report=term-missing `
-            --cov-report=html `
-            --cov-report=xml `
+          set -euo pipefail
+          pytest tests/ --ignore=tests/test_tutorials.py -v \
+            --run-all --require-tutorial-data \
+            --max-test-seconds=400 \
+            --timeout=900 \
+            --cov=monai_physio \
+            --cov-report=term-missing \
+            --cov-report=html \
+            --cov-report=xml \
             --junitxml=test-results-core.xml
         env:
           CUDA_VISIBLE_DEVICES: 0
           # The datasets, the results and the trained networks live on the
           # runner's own disk rather than in the checkout, which
-          # actions/checkout wipes every run. Each root has a "test" subtree
+          # actions/checkout wipes every run (the runner is ephemeral, but
+          # /home/runner/monai-physio persists across jobs). Each root has a "test" subtree
           # that this suite reads and writes, so a nightly run never touches a
           # full run's files, and the downsampled subsets the fixtures build
           # under <input>/test survive between runs instead of being rebuilt.
           # Unset, each falls back to its in-repo default; see data/README.md.
-          MONAI_PHYSIO_INPUT_DATA_DIR: D:\MONAI-Physio\nightly-runner\data
-          MONAI_PHYSIO_OUTPUT_DATA_DIR: D:\MONAI-Physio\nightly-runner\output
-          MONAI_PHYSIO_WEIGHTS_DIR: D:\MONAI-Physio\nightly-runner\network_weights
+          MONAI_PHYSIO_INPUT_DATA_DIR: /home/runner/monai-physio/data
+          MONAI_PHYSIO_OUTPUT_DATA_DIR: /home/runner/monai-physio/output
+          MONAI_PHYSIO_WEIGHTS_DIR: /home/runner/monai-physio/network_weights
 
       - name: Run tutorial test suite
         id: run-tutorial-tests
@@ -192,28 +205,30 @@ jobs:
         # finish is reported by --max-test-seconds instead, with its duration
         # and its output intact.
         run: |
-          pytest tests/test_tutorials.py -v `
-            --run-all --require-tutorial-data `
-            -n 1 --max-worker-restart=40 `
-            --max-test-seconds=600 `
-            --timeout=2400 `
-            --cov=monai_physio `
-            --cov-append `
-            --cov-report=xml `
-            --cov-report=json `
+          set -euo pipefail
+          pytest tests/test_tutorials.py -v \
+            --run-all --require-tutorial-data \
+            -n 1 --max-worker-restart=40 \
+            --max-test-seconds=600 \
+            --timeout=2400 \
+            --cov=monai_physio \
+            --cov-append \
+            --cov-report=xml \
+            --cov-report=json \
             --junitxml=test-results-tutorials.xml
         env:
           CUDA_VISIBLE_DEVICES: 0
           # The datasets, the results and the trained networks live on the
           # runner's own disk rather than in the checkout, which
-          # actions/checkout wipes every run. Each root has a "test" subtree
+          # actions/checkout wipes every run (the runner is ephemeral, but
+          # /home/runner/monai-physio persists across jobs). Each root has a "test" subtree
           # that this suite reads and writes, so a nightly run never touches a
           # full run's files, and the downsampled subsets the fixtures build
           # under <input>/test survive between runs instead of being rebuilt.
           # Unset, each falls back to its in-repo default; see data/README.md.
-          MONAI_PHYSIO_INPUT_DATA_DIR: D:\MONAI-Physio\nightly-runner\data
-          MONAI_PHYSIO_OUTPUT_DATA_DIR: D:\MONAI-Physio\nightly-runner\output
-          MONAI_PHYSIO_WEIGHTS_DIR: D:\MONAI-Physio\nightly-runner\network_weights
+          MONAI_PHYSIO_INPUT_DATA_DIR: /home/runner/monai-physio/data
+          MONAI_PHYSIO_OUTPUT_DATA_DIR: /home/runner/monai-physio/output
+          MONAI_PHYSIO_WEIGHTS_DIR: /home/runner/monai-physio/network_weights
 
       - name: Upload test results
         uses: actions/upload-artifact@v6
@@ -235,9 +250,9 @@ jobs:
         # build-dashboard runs on if: always(), so it still gets its inputs.
         if: steps.run-core-tests.outcome != 'success' || steps.run-tutorial-tests.outcome != 'success'
         run: |
-          Write-Output "Core suite outcome: ${{ steps.run-core-tests.outcome }}"
-          Write-Output "Tutorial suite outcome: ${{ steps.run-tutorial-tests.outcome }}"
-          Write-Output "See the health-test-results artifact for the JUnit XML."
+          echo "Core suite outcome: ${{ steps.run-core-tests.outcome }}"
+          echo "Tutorial suite outcome: ${{ steps.run-tutorial-tests.outcome }}"
+          echo "See the health-test-results artifact for the JUnit XML."
           exit 1
 
   # ──────────────────────────────────────────────────────────────────────────

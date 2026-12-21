@@ -15,11 +15,12 @@ Runs on every push and pull request to main branches. Includes:
   - Excludes slow tests and tests requiring external data
   - Generates coverage reports
 
-- **gpu-tests**: Tests on self-hosted GPU runners
+- **gpu-tests**: Tests on the isolated Linux (WSL2) self-hosted GPU runner
   - **DISABLED BY DEFAULT** - Only runs when:
     - Manually triggered via workflow_dispatch, OR
-    - PR has the `run-gpu-tests` label
-  - Requires self-hosted runner with `[self-hosted, Windows, X64, gpu]` labels
+    - PR has the `run-gpu-tests` label and was opened by the runner's owner
+      (`aylward`)
+  - Requires self-hosted runner with `[self-hosted, Linux, X64, gpu]` labels
   - Uses PyTorch with CUDA 13.2 support
   - Timeout: 30 minutes
 
@@ -53,7 +54,7 @@ nightly-health badge in the top-level `README.md` resolves.
 ### `nightly-health.yml` - Nightly Full-Suite Health Check
 
 Runs at 07:00 UTC daily, or on manual trigger with a `reason` input. On the
-self-hosted Windows GPU runner it installs CUDA 13.2 PyTorch
+isolated Linux (WSL2) self-hosted GPU runner it installs CUDA 13.2 PyTorch
 and cuDSS, then `.[dev]`, and runs the entire suite with
 `--run-all`, which enables every opt-in bucket. The run itself is
 `continue-on-error`, so a failing test records a red status rather than
@@ -93,10 +94,10 @@ To run GPU tests, you must either:
 
 ### Self-Hosted Runners
 
-GPU tests require self-hosted runners with:
-- Windows OS
-- NVIDIA GPU with CUDA 13.2 support
-- Runner labels: `[self-hosted, Windows, X64, gpu]`
+GPU tests require an isolated self-hosted runner with:
+- Ubuntu 24.04 under WSL2, running as an unprivileged user
+- NVIDIA GPU with CUDA 13.2 support, exposed to WSL2 by the Windows driver
+- Runner labels: `[self-hosted, Linux, X64, gpu]`
 
 **Why are GPU tests disabled by default?**
 - GitHub Actions jobs wait indefinitely for a self-hosted runner if none are available
@@ -105,30 +106,10 @@ GPU tests require self-hosted runners with:
 
 ### Setting Up Self-Hosted GPU Runners
 
-1. **Install GitHub Actions Runner**:
-   ```powershell
-   # Download and configure runner from GitHub repository Settings > Actions > Runners
-   ```
-
-2. **Install NVIDIA Drivers and CUDA**:
-   ```powershell
-   # Install or update the NVIDIA display driver and CUDA Toolkit 13.2
-   # using NVIDIA's Windows installers.
-   nvidia-smi
-   nvcc --version
-   ```
-
-   Verify both commands are available in the runner service environment before
-   starting jobs.
-
-3. **Configure Runner Labels**:
-   - Add labels: `self-hosted`, `Windows`, `X64`, `gpu`
-   - Verify GPU is accessible: `nvidia-smi`
-
-4. **Start the Runner**:
-   ```powershell
-   .\run.cmd
-   ```
+The isolated WSL2 runner is set up with the scripts documented in the
+MONAI-Physio umbrella workspace (the runner setup files). The jobs assume the
+labels `self-hosted`, `Linux`, `X64` and `gpu`, `uv` on the runner's `PATH`,
+and persistent data roots under `/home/runner/monai-physio`.
 
 ### How to Run GPU Tests
 
@@ -253,8 +234,8 @@ Coverage reports are:
 GPU tests are disabled by default. If you want to run them:
 1. **Check if GPU tests should run**: They only run on manual trigger or with `run-gpu-tests` label
 2. **Verify self-hosted runner is online**: Settings > Actions > Runners
-3. **Check runner labels**: Runner must have `self-hosted`, `Windows`, `X64`, and `gpu` labels
-4. **Verify GPU accessibility**: Run `nvidia-smi` on the runner machine
+3. **Check runner labels**: Runner must have `self-hosted`, `Linux`, `X64`, and `gpu` labels
+4. **Verify GPU accessibility**: Run `/usr/lib/wsl/lib/nvidia-smi` in the runner's WSL2 distro
 5. **Check workflow logs**: Look for "Waiting for a runner" or "runner assignment" messages
 
 If GPU tests are stuck "Waiting for a runner":
