@@ -248,7 +248,7 @@ Each subdirectory represents a different experimental domain:
 - `BloodFlow-3D-Rigid-Warp/` - 3D Navier-Stokes flow in the same rigid lumen with Windkessel outlets
 - `BloodFlow-3D-FSI-Simpleware-Warp/` - Two-way fluid-structure interaction with a compliant aortic wall
 - `BloodFlow-3D-NS-LB-Refinement/` - Refinement study of the rigid NS and lattice-Boltzmann solvers on the Tutorial 24 aorta: run time and GPU memory to reach a target error against an extrapolated NS reference
-- `BloodFlow-3D-LB-Device/` - A rigid sphere inserted into, moved in and removed from the running lattice-Boltzmann flow of the Tutorial 22 aorta: speed, stability, agreement with full simulations, how far a 1 mm lattice is from resolving the wake, and a check with a Navier-Stokes solver, and finer boxes around the sphere
+- `BloodFlow-3D-LB-Device/` - A rigid sphere inserted into, moved in and removed from the running lattice-Boltzmann flow of the Tutorial 22 aorta: speed, stability, agreement with full simulations, how far a 1 mm lattice is from resolving the wake, a check with a Navier-Stokes solver, finer boxes around the sphere, and a quick run of one ejection for the peak force and pressure loss
 
 Each has `run.py` and a README with results. All but `BloodFlow-3D-LB-Device`
 have a `test_*.py` that checks the outputs (`--run-gpu` for the GPU checks).

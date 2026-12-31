@@ -98,6 +98,11 @@ Tutorial 22 (``aorta_flow.usd``, through ``MONAI_PHYSIO_OUTPUT_DATA_DIR`` or
   python compare_refinement.py aorta 1 1   # the box for a live view; also --empty
   python refined_speed.py          # alone on the GPU
   python compare_spacing.py        # compares the boxes too
+  python placements.py run mid quick      # one ejection; the others are in the file
+  python placements.py run mid quick --empty   # the vessel without the sphere
+  python placements.py run between quick --centered   # its own boxes; also --empty
+  python placements.py reach 10    # stations where the boxes fit; also 6 and 14
+  python placements.py compare
 
 Each writes its records to ``output/``, which is not in the repository.
 
@@ -632,6 +637,102 @@ From 1.5 upstream to 6.5 downstream      325,094  3.1 ms
   velocity from 0.91 to 0.61 (33 mm/s) over the beat and from 0.84 to 0.44 in systole.
   The peak loss falls from 87 to 34 Pa (reference 26 Pa). That is about as good as 0.5
   mm everywhere, in a third of its time (10 s for a beat).
+
+**A quick run of one ejection** (``placements.py``). Can the peak force and the peak
+pressure loss follow within seconds after a sphere is placed? The limits were set before
+the runs.
+
+* The lattice has 1.2 mm, with 0.6 mm in a box around the sphere and 0.3 mm in a smaller
+  one. The wider box holds both discs of the pressure loss. The run starts from rest
+  shortly before an ejection, computes 0.28 s of flow, and reads the peaks in its last
+  80 ms. The sound speed is 15 instead of 20 m/s, which takes fewer steps.
+* The ejection is the strongest of the three in the inflow, which repeats every three
+  beats.
+* The reference has 0.25 mm everywhere, no eddy viscosity and 20 m/s, and starts 50 ms
+  earlier. It blew up with the sphere of 13.5 mm at 175 mm, so that case is compared
+  with 0.2 mm.
+* The boxes stand at stations every 5 mm along the vessel and are made for the next even
+  diameter. One run of the empty vessel for each station and size then serves every
+  sphere near the station.
+
+The place is the distance along the vessel, and that from its axis. Of the places where
+the boxes fit, the vessel is widest at 125 mm, just past the arch, and narrowest at 245
+mm. The share is that of the lumen's section which the sphere covers, and the gap is the
+one to the vessel wall. The peaks are those of the reference, and the force is its full
+size and not only its part along the vessel. The time is for one quick run alone on the
+GPU, with its lattices but without the run of the empty vessel, which takes about as
+long:
+
+====  ===================  =====  ===  =====  =====  =========  ==========  ======
+Size  Place                Share  Gap  Force  Loss   Error of   Error of    Time
+mm                                mm   mN     Pa     force      loss
+====  ===================  =====  ===  =====  =====  =========  ==========  ======
+10    175 mm               26%    3.9  7.15   27.0   0.0%       +2.9%       8.7 s
+10    205 mm               26%    4.4  6.94   26.0   -0.3%      +2.6%       9.2 s
+10    177.4 mm             26%    3.8  7.11   27.4   +0.3%      +2.6%       8.6 s
+10    175 mm, 2.5 mm off   26%    2.8  7.03   25.2   +0.1%      +3.3%       8.6 s
+10    175 mm, 3.25 mm off  26%    2.1  7.17   25.2   +0.4%      +3.4%       8.6 s
+10    125 mm               22%    4.6  5.64   19.8   +0.5%      +2.0%       10.9 s
+10    245 mm               28%    4.0  8.55   38.4   +1.5%      +4.7%       10.4 s
+6     175 mm               9%     5.9  1.79   6.8    +1.0%      +1.7%       6.4 s
+12    175 mm               37%    2.9  14.5   56.0   +1.4%      +4.1%       9.4 s
+12    245 mm               40%    3.0  18.9   91.4   +2.7%      **+6.1%**   10.9 s
+13.5  125 mm               40%    2.9  17.7   63.5   +1.9%      +3.2%       12.1 s
+13.5  175 mm               47%    2.1  26.8   105.6  **+5.5%**  **+10.0%**  10.4 s
+====  ===================  =====  ===  =====  =====  =========  ==========  ======
+
+======================================================  ===============  =====
+Gate                                                    Found            Limit
+======================================================  ===============  =====
+Largest error of force and loss, 6 and 10 mm            1.5%, 4.7%       5%
+The same, 12 mm                                         2.7%, **6.1%**   5%
+The same, 13.5 mm                                       **5.5%, 10.0%**  5%
+Loss with the shared empty run against its own, 10 mm   0.5%             1%
+The same, 13.5 mm                                       0.8%             1%
+The same, 6 mm                                          1.0%             2%
+Control without the smaller box                         22%, 43%         > 5%
+Control with 1 mm everywhere                            59%, 91%         > 5%
+======================================================  ===============  =====
+
+* **It holds for 6 and 10 mm at the places tested.** The closest is 10 mm at 245 mm,
+  where no sphere off the axis was tested. 12 mm passes at 175 mm and misses at 245 mm;
+  13.5 mm passes at 125 mm and misses at 175 mm. Neither the gap nor the share of the
+  lumen decides alone: the 10 mm sphere passes with a gap of 2.1 mm, and a share of 40%
+  passes at one place and misses at the other. The errors of the loss in the two misses
+  are 5.5 and 10.5 Pa.
+* The cases planned were 6 mm, 13.5 mm at 175 mm, the first four of 10 mm, and one in
+  the arch, which had to move to 125 mm. The others were added after the miss at 13.5
+  mm.
+* **The coarse lattice is not the cause of the miss** at 13.5 mm. With 0.6 mm in the
+  whole vessel and 0.3 mm in the wider box the errors are the same (+5.3% and +9.9%).
+* **Finer boxes hold in all five cases tested.** These are 10 mm at 175 mm on the axis
+  and 3.25 mm off it, 12 mm at both places, and 13.5 mm at 175 mm. With 1.0, 0.5 and
+  0.25 mm the errors are -1.4% to +1.5% for the force and +0.8% to +4.8% for the loss,
+  the largest at 13.5 mm. Such a run takes 15 - 18 s.
+* **One setting was changed after the first runs.** The constant of the eddy viscosity
+  in the smaller box was to be 0.05. With it the run of the 13.5 mm sphere blew up,
+  where the flow is fastest in the gap beside the sphere. 0.07 and 0.1 ran through; 0.07
+  has the smaller errors and was kept. In the runs that finished with 0.05 the errors
+  are -1.4% to -0.3% and +0.3% to +1.7%. With 0.1 the loss misses the limit at 10 mm (up
+  to +6.5%).
+* **The 13.5 mm sphere at 175 mm is close to blowing up**, although no run with 0.07
+  did. The largest speed beside it is 1.15 m/s and still rising when the quick run ends;
+  the reference stays below 0.81 m/s. With the finer boxes it swings between 0.98 and
+  1.09 m/s.
+* The errors of the loss are all positive, so the quick run gives slightly too much.
+* The reference is not the limit of refinement: 0.2 mm everywhere lowers the force of
+  the 10 mm sphere by 0.8% and its loss by 0.7%, and the limit lies further still. This
+  adds to the errors in the table: against 0.2 mm, 10 mm at 245 mm would probably be
+  just over the limit, at about 5.5%.
+* **Where it works.** The boxes may not reach an opening of the vessel. For 10 mm this
+  leaves the stations from 125 to 300 mm of the 381 mm; for 6 mm they end at 325 and for
+  14 mm at 275 mm. The openings of the branches are only about 1 mm from the lumen of
+  the arch, so there is no quick run in the arch. Along these stations the smaller box
+  has 457,000 to 624,000 nodes for 10 mm, which decides most of the time.
+* A sphere of 10 mm with a gap of 1.4 mm, less than the live flow allows, blew up in the
+  reference and with 0.05, but not with 0.07. There is no reference for its values.
+* This is one vessel, one inflow and one ejection that starts from rest. The velocity in
+  the wake was not compared.
 
 Sources of the published values
 -------------------------------
