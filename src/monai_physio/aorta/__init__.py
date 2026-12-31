@@ -37,6 +37,8 @@ NS (``...NS``, ``*_ns.py``) for Navier-Stokes models, and LB (``...LB``,
   moving wall (Tutorial 23).
 - :class:`AortaProcessFlowUSD` - the set-up of a simulation in its USD file:
   write it, share it between runs, and run the simulation again from it.
+- :class:`AortaProcessFlowLiveLB` - lattice-Boltzmann flow that runs
+  interactively and reacts to a device placed in it.
 - :class:`AortaVisualizeFlow` - pressure and flow plots, series and summary
   files of any workflow result.
 - :class:`AortaVisualizeFlowNS` - the files of the NS workflow results.
@@ -55,6 +57,7 @@ if find_spec("skimage") is None:
 
 from .flow_parameters import AortaFlowParameters
 from .process_flow import AortaProcessFlow
+from .process_flow_live_lb import AortaProcessFlowLiveLB
 from .process_flow_usd import AortaProcessFlowUSD
 from .process_geometry import AortaProcessGeometry
 from .visualize_flow import AortaVisualizeFlow
@@ -72,6 +75,7 @@ from .workflow_simulate_flow_fsi_ns import AortaWorkflowSimulateFlowFSINS
 __all__ = [
     "AortaFlowParameters",
     "AortaProcessFlow",
+    "AortaProcessFlowLiveLB",
     "AortaProcessFlowUSD",
     "AortaProcessGeometry",
     "AortaVisualizeFlow",

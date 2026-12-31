@@ -177,6 +177,8 @@ class _Imgui:
     def text(self, text: str) -> None:
         self.texts.append(text)
 
+    text_wrapped = text
+
     # Scalar bar drawing.
     def get_foreground_draw_list(self) -> _Imgui:
         return self
@@ -326,6 +328,25 @@ def test_the_scalar_bar_shows_the_label_and_the_limits_inside_the_view() -> None
     assert [text for _, text in positions] == ["A long label", "6", "2", "-2"]
     assert positions[0][0] + 8.0 * len("A long label") <= 600.0
     assert all(100.0 <= x <= 600.0 for x, _ in positions)
+
+
+def test_a_caption_has_a_dark_ground_behind_all_its_lines() -> None:
+    imgui = _Imgui()
+    ground: list[tuple[float, float, float, float]] = []
+    places: list[tuple[float, float]] = []
+    imgui.add_rect_filled = lambda lower, upper, color: ground.append(  # type: ignore[method-assign]
+        (lower.x, lower.y, upper.x, upper.y)
+    )
+    imgui.add_text = lambda position, color, text: places.append(  # type: ignore[method-assign]
+        (position.x, position.y)
+    )
+    ViewerPanels(imgui).caption(["a long line", "short"], (100.0, 0.0, 500.0, 400.0))
+    ((left, top, right, bottom),) = ground
+    assert (left + right) / 2.0 == pytest.approx(350.0) and bottom <= 400.0
+    line = imgui.get_text_line_height()
+    for (x, y), text in zip(places, ("a long line", "short"), strict=True):
+        assert left < x and x + imgui.calc_text_size(text).x < right
+        assert top < y and y + line < bottom
 
 
 def test_a_moving_layer_offers_the_motion_controls(tmp_path: Path) -> None:

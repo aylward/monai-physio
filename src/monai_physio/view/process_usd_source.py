@@ -20,6 +20,7 @@ from pxr import Sdf, Usd, UsdUtils
 from ..monai_physio_base import MONAIPhysioBase
 from ..usd_schema import read_attributes
 from .visualize_base import Camera, VisualizeBase
+from .visualize_flow_live import LiveFlow, VisualizeFlowLive
 from .visualize_flow_usd import VisualizeFlowUSD
 from .visualize_image_usd import VisualizeImageUSD
 from .visualize_usd import VisualizeUSD
@@ -85,17 +86,27 @@ class ProcessUSDSource(MONAIPhysioBase):
             raise ValueError(f"Cannot copy USD stage: {self.path}")
         return folder / self.path.name
 
-    def layers(self, *, loop: bool = True) -> list[VisualizeBase]:
+    def layers(
+        self, *, loop: bool = True, live: Optional[LiveFlow] = None
+    ) -> list[VisualizeBase]:
         """Open the file as it is now.
+
+        Args:
+            loop: Wrap around after the last frame while playing.
+            live: A running flow that continues that of the file, to show in its
+                place. The surfaces then offer no value of the file, and its
+                images are hidden at first.
 
         Returns:
             A :class:`VisualizeUSD` of its surfaces, if it has any, a
             :class:`VisualizeFlowUSD` for each tetrahedral mesh or grid with a
             velocity or displacement and a :class:`VisualizeImageUSD` for each image.
             A field that cannot be shown is left out, with a warning.
+            With ``live``, one :class:`VisualizeFlowLive` stands for all these
+            fields.
 
         Raises:
-            ValueError: If the file has none of these.
+            ValueError: If the file has none of these, or no velocity for ``live``.
         """
         # Before copying, so that a change during the copy is noticed.
         stamp = self._seen = self._stamp()
@@ -103,14 +114,20 @@ class ProcessUSDSource(MONAIPhysioBase):
         stage = Usd.Stage.Open(str(copy))
         images = VisualizeImageUSD.image_prims(copy)
         flows: list[VisualizeFlowUSD] = []
-        for prim_path in VisualizeFlowUSD.flow_prims(copy):
-            try:
-                flows.append(VisualizeFlowUSD(copy, prim_path, loop=loop))
-            except ValueError as error:
-                self.log_warning("Not shown: %s", error)
+        if live is not None:
+            flows.append(VisualizeFlowLive(copy, live))
+        else:
+            for prim_path in VisualizeFlowUSD.flow_prims(copy):
+                try:
+                    flows.append(VisualizeFlowUSD(copy, prim_path, loop=loop))
+                except ValueError as error:
+                    self.log_warning("Not shown: %s", error)
         layers: list[VisualizeBase] = []
         if VisualizeUSD.drawn_prims(stage) or not (images or flows):
-            layers.append(VisualizeUSD(copy, loop=loop))
+            surfaces = VisualizeUSD(copy, loop=loop)
+            if live is not None:
+                surfaces.drop_values()
+            layers.append(surfaces)
         elif flows and not images:
             # Nothing else in the file offers a view.
             lower, upper = zip(*(flow.bounds() for flow in flows))
@@ -119,7 +136,10 @@ class ProcessUSDSource(MONAIPhysioBase):
             )
         layers += flows
         for prim_path in images:
-            layers.append(VisualizeImageUSD(copy, prim_path, loop=loop))
+            image = VisualizeImageUSD(copy, prim_path, loop=loop)
+            if live is not None:
+                image.set_visible(False)
+            layers.append(image)
         world = stage.GetDefaultPrim() or stage.GetPrimAtPath("/World")
         self.first_view = read_attributes(world, "PhysioViewAPI") if world else {}
         # Only now, so that a file that could not be read is tried again.

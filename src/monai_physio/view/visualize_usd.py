@@ -611,6 +611,15 @@ class VisualizeUSD(VisualizeBase):
             if mesh.has(view.get("color_by", "")):
                 self.set_field(view["color_by"], mesh.name)
 
+    def drop_values(self) -> None:
+        """Offer no value, stored or derived, to color the surfaces by.
+
+        For a view that shows something else than the file does, such as a running
+        flow, which the values of the file do not describe.
+        """
+        self.set_field(self.USD_COLOR)
+        self.fields = {self.USD_COLOR: self.fields[self.USD_COLOR]}
+
     @staticmethod
     def drawn_prims(stage: Usd.Stage) -> list[Usd.Prim]:
         """The surfaces, tetrahedral meshes and curves of a stage that are drawn."""

@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     )
     from .warp_cudss_factor import WarpCuDssFactor
     from .warp_flow_base import WarpFlowBase
+    from .warp_flow_device_lb import WarpFlowDeviceLB
     from .warp_flow_lb import WarpFlowLB
     from .warp_flow_ns import WarpFlowNS
     from .warp_fluid_structure_lb import WarpFluidStructureLB
@@ -188,6 +189,7 @@ _MODULE_OF = {
     "TrainPhysicsNeMoPhysicsInformedMotion": "train_physicsnemo_physics_informed_motion",
     "WarpCuDssFactor": "warp_cudss_factor",
     "WarpFlowBase": "warp_flow_base",
+    "WarpFlowDeviceLB": "warp_flow_device_lb",
     "WarpFlowLB": "warp_flow_lb",
     "WarpFlowNS": "warp_flow_ns",
     "WarpFluidStructureLB": "warp_fluid_structure_lb",
@@ -269,6 +271,7 @@ __all__ = [
     "TrainPhysicsNeMoPhysicsInformedMotion",
     "WarpCuDssFactor",
     "WarpFlowBase",
+    "WarpFlowDeviceLB",
     "WarpFlowLB",
     "WarpFlowNS",
     "WarpFluidStructureLB",

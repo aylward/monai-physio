@@ -101,6 +101,7 @@ SCHEMAS: Mapping[str, Mapping[str, Optional[Sdf.ValueTypeName]]] = {
         "element_size_mm": _Type.Double,
         "spacing_mm": _Type.Double,
         "precision": _Type.Token,
+        "time_order": _Type.Int,
         "sound_speed_m_s": _Type.Double,
         "smagorinsky": _Type.Double,
         "geometry_spacing_mm": _Type.Double,

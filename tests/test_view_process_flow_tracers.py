@@ -310,3 +310,38 @@ def test_respawn_returns_particles_to_the_seeds() -> None:
     positions = tracers.seeds(np.zeros((8, 3), np.float32))
     tracers.advect(positions, seeds, 0.1, respawn=1.0)
     np.testing.assert_allclose(positions.numpy(), np.tile([-0.5, 0.0, 0.0], (8, 1)))
+
+
+def test_particles_do_not_reenter_at_covered_seeds() -> None:
+    """A seed that a device covers now is passed over, with and without trails."""
+    velocity = np.zeros((N, N, N, 3), np.float32)
+    tracers = _tracers(velocity, radius=0.5)
+    free, covered = [0.2, 0.0, 0.0], [0.8, 0.0, 0.0]
+    seeds = tracers.seeds(np.array([free, free, free, covered], np.float32))
+    for length in (0, 4):
+        positions = tracers.seeds(np.zeros((500, 3), np.float32))
+        trail = tracers.trail(positions, length) if length else None
+        tracers.advect(positions, seeds, 0.1, respawn=1.0, trail=trail)
+        np.testing.assert_allclose(positions.numpy(), np.tile(free, (500, 1)))
+
+
+def test_lattice_nodes_fill_the_grid_and_solid_ones_stay_outside() -> None:
+    """Each node writes its grid point, and a node that turns solid is masked."""
+    grid = np.argwhere(np.ones((N, N, N), bool)).astype(np.int32)
+    nodes = wp.array(grid[grid[:, 2] < N - 1], dtype=wp.vec3i)
+    values = np.zeros((len(nodes), 3), np.float32)
+    values[:, 0] = np.arange(len(nodes))
+    fluid = np.ones(len(nodes), np.int32)
+    tracers = ProcessFlowTracers(ORIGIN, SPACING)
+    lattice = (wp.array(values, dtype=wp.vec3), 0.5, (N, N, N))
+    tracers.load_lattice(nodes, wp.array(fluid, dtype=wp.int32), *lattice)
+    grids = tracers.velocity, tracers.mask
+    fluid[7] = 0
+    tracers.load_lattice(nodes, wp.array(fluid, dtype=wp.int32), *lattice)
+    # The grid is filled again, not allocated again.
+    assert (tracers.velocity, tracers.mask) == grids
+    velocity, mask = (field.numpy() for field in grids)  # type: ignore[union-attr]
+    index = tuple(nodes.numpy().T)
+    np.testing.assert_array_equal(mask[index], fluid)
+    np.testing.assert_array_equal(velocity[index], 0.5 * values * fluid[:, None])
+    assert not mask[:, :, N - 1].any()

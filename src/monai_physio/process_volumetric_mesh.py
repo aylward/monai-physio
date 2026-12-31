@@ -513,11 +513,48 @@ class ProcessVolumetricMesh(MONAIPhysioBase):
             )
         return meshes
 
+    def fill_surface_netgen(
+        self,
+        surface: pv.PolyData,
+        element_size_mm: Optional[float] = None,
+        size_points_mm: Optional[np.ndarray] = None,
+    ) -> pv.UnstructuredGrid:
+        """Build one tetrahedral mesh that fills a closed surface with netgen.
+
+        netgen first re-tiles the surface into triangles about
+        *element_size_mm* across, as :meth:`extract_label_tetrahedra_netgen`
+        does without shared interfaces. The surface may have several closed
+        parts; one inside another, wound the other way, leaves a cavity.
+
+        Requires the optional ``netgen`` extra (``netgen-mesher``).
+
+        Args:
+            surface: Closed triangle surface, wound outward from the space to
+                fill.
+            element_size_mm: Target edge length, which some edges exceed; ``None``
+                lets netgen choose.
+            size_points_mm: Rows (x, y, z, size) that lower the edge length near
+                a point. netgen grades it back up away from the points, so place
+                them no further apart than the size they ask for.
+
+        Returns:
+            The tetrahedral mesh.
+
+        Raises:
+            RuntimeError: If netgen cannot re-tile or fill the surface.
+        """
+        points, connectivity = self._retile_and_fill_netgen(
+            surface, element_size_mm, None, size_points_mm
+        )
+        if len(connectivity) == 0:
+            raise RuntimeError("netgen produced no tetrahedra from the surface")
+        return self._build_tetrahedra(points, connectivity)
+
     @staticmethod
     def _retile_and_fill_netgen(
         surface: pv.PolyData,
         element_size_mm: Optional[float],
-        label_id: int,
+        label_id: Optional[int],
         size_points: Optional[np.ndarray] = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Have netgen re-tile *surface* and fill it, in a child process.
@@ -526,7 +563,8 @@ class ProcessVolumetricMesh(MONAIPhysioBase):
         the surface intersects itself, so it runs in a child Python process
         whose failure is reported as an exception here.  *size_points* rows
         (x, y, z, size), if any, restrict the local element size through
-        netgen's mesh-size file.
+        netgen's mesh-size file.  *label_id*, if any, names the surface in the
+        error message.
 
         Returns:
             The tetrahedra's points and zero-based connectivity.
@@ -568,8 +606,9 @@ class ProcessVolumetricMesh(MONAIPhysioBase):
                 tail = "\n".join(
                     (completed.stderr or completed.stdout).strip().splitlines()[-5:]
                 )
+                name = "the" if label_id is None else f"label {label_id}'s"
                 raise RuntimeError(
-                    f"netgen failed to re-tile label {label_id}'s surface "
+                    f"netgen failed to re-tile {name} surface "
                     f"({surface.n_points} points, {surface.n_cells} triangles; "
                     f"exit code {completed.returncode}); a surface that "
                     f"intersects itself is the usual cause:\n{tail}"

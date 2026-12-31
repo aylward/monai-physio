@@ -19,10 +19,12 @@ pytest.importorskip("skimage")
 from monai_physio.aorta import (
     AortaFlowParameters,
     AortaProcessFlow,
+    AortaProcessFlowLiveLB,
     AortaProcessFlowUSD,
     AortaVisualizeFlow,
     AortaVisualizeFlowNS,
     AortaWorkflowSimulateFlow3DNS,
+    AortaWorkflowSimulateFlowFSINS,
 )
 from monai_physio.monai_physio_base import MONAIPhysioBase
 from monai_physio.process_tests import ProcessTests
@@ -278,6 +280,78 @@ def test_the_usd_file_runs_again(arch_result: dict[str, Any], tmp_path: Path) ->
     np.testing.assert_allclose(
         again["mesh"]["points_mm"], arch_result["mesh"]["points_mm"], atol=1e-5
     )
+
+
+@NETGEN
+@pytest.mark.requires_gpu
+def test_the_usd_file_holds_the_time_scheme(
+    arch_result: dict[str, Any], tmp_path: Path
+) -> None:
+    """A second-order run is repeated as one; a file that says nothing is first order."""
+    assert (
+        arch_result["settings"]["time_order"] == arch_result["run"]["time_order"] == 1
+    )
+    path = str(tmp_path / "flow.usd")
+    settings = {**arch_result["settings"], "time_order": 2}
+    AortaVisualizeFlowNS().save_flow_usd({**arch_result, "settings": settings}, path)
+    workflow, inputs = AortaProcessFlowUSD().load_run(path)
+    again = workflow.process(**inputs)
+    assert again["settings"] == settings
+    assert again["run"]["time_order"] == 2
+    assert again["summary"]["unconverged_steps"] == 0
+    # The pressure drop through the eddies of this coarse arch is not that of the
+    # first-order run at steps this long, but the blood is conserved.
+    inflow = again["series"]["inlet_flow_m3_s"]
+    outflow = sum(again["series"]["outlet_flow_m3_s"].values())
+    np.testing.assert_allclose(outflow, inflow, rtol=0, atol=1e-3 * inflow.max())
+
+    stage = Usd.Stage.Open(path)
+    run = next(
+        prim
+        for prim in stage.Traverse()
+        if prim.HasAttribute("physio:simulation:time_order")
+    )
+    run.RemoveProperty("physio:simulation:time_order")
+    stage.Save()
+    workflow, _ = AortaProcessFlowUSD().load_run(path)
+    assert isinstance(workflow, AortaWorkflowSimulateFlow3DNS)
+    assert workflow.time_order == 1
+
+
+def test_a_moving_wall_refuses_the_second_order_scheme() -> None:
+    """Only the rigid-wall workflow has the choice, and only of two schemes."""
+    rigid, moving = AortaWorkflowSimulateFlow3DNS(), AortaWorkflowSimulateFlowFSINS()
+    rigid.set_time_order(2)
+    assert rigid.time_order == 2
+    with pytest.raises(ValueError, match="time_order"):
+        rigid.set_time_order(3)
+    moving.set_time_order(1)
+    with pytest.raises(ValueError, match="first-order"):
+        moving.set_time_order(2)
+    assert "time_order" not in moving.SETTINGS
+
+
+@NETGEN
+@pytest.mark.requires_gpu
+def test_the_usd_file_starts_a_live_flow(
+    arch_result: dict[str, Any], tmp_path: Path
+) -> None:
+    """The live lattice flow needs only a Navier-Stokes file, and ignores its mesh."""
+    path = tmp_path / "flow.usd"
+    AortaVisualizeFlowNS().save_flow_usd(arch_result, str(path))
+    live = AortaProcessFlowLiveLB()
+    live.set_warm_beats(1)
+    live.open(str(path))
+    step = live.advance(10)
+    assert not step["recovered"]
+    assert step["residual"] < 1e-3
+    assert live.solver is not None
+    assert set(live.solver.outlets) == {
+        port["label_id"]
+        for port in arch_result["geometry"]["ports"].values()
+        if port["role"] == "outlet"
+    }
+    live.close()
 
 
 @NETGEN

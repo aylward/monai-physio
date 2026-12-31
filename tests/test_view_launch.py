@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from monai_physio.cli.view import build_parser
+from monai_physio.cli.view import build_parser, main
 from monai_physio.view import launch, launch_command, prepare
 
 
@@ -40,6 +40,27 @@ def test_the_command_line_is_one_the_viewer_parses(tmp_path: Path) -> None:
         [0.0, 2.5],
     )
     assert args.flow == "particles" and args.control
+
+
+def test_a_live_flow_is_asked_for_and_refuses_what_it_has_no_use_for(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    usd = tmp_path / "flow.usd"
+    command = launch_command(usd, live=True)
+    assert build_parser().parse_args(command[3:]).live
+    usd.touch()
+    started: list[list[str]] = []
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda command, **options: started.append(command)
+    )
+    launch(usd, live=True)
+    assert started == [command]
+    monkeypatch.setattr("sys.argv", [*command[2:], "--rtx", "--time", "0", "--play"])
+    with pytest.raises(SystemExit):
+        main()
+    assert "combined with --rtx, --time, --play" in capsys.readouterr().err
 
 
 def test_small_negative_numbers_are_written_without_an_exponent(

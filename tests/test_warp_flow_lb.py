@@ -494,3 +494,128 @@ def test_womersley_tube(alpha: float, spacing: float, sound_speed: float) -> Non
         radial < RADIUS - spacing
     )
     assert np.abs(np.angle(observed[active] / reference[active], deg=True)).max() < 3
+
+
+@pytest.mark.requires_gpu
+def test_launches_and_one_sync_match_steps() -> None:
+    """Queued steps give the flow, outlets and mass of as many single steps."""
+
+    def solver() -> WarpFlowLB:
+        return tube_solver(
+            Windkessel(1e9, 5e9, 1e-11, 100.0),
+            dt=0.001,
+            spacing=2e-4,
+            sound_speed=1.0,
+            viscosity=VISCOSITY,
+        )
+
+    inflows = 0.01 * np.pi * RADIUS**2 * np.sin(np.linspace(0.1, 2.0, 24))
+    stepped, launched = solver(), solver()
+    with pytest.raises(RuntimeError, match="Nothing was launched"):
+        launched.sync()
+    steps = [stepped.step(flow) for flow in inflows]
+    for flow in inflows:
+        launched.launch(flow)
+    with pytest.raises(RuntimeError, match="sync before state"):
+        launched.state()
+    result = launched.sync()
+
+    np.testing.assert_array_equal(launched.velocity(), stepped.velocity())
+    assert result["pressures_pa"][2] == pytest.approx(steps[-1]["pressures_pa"][2])
+    assert launched.outlets[2].pressure == pytest.approx(stepped.outlets[2].pressure)
+    for region in (1, 2):
+        mean = np.mean([step["flows_m3_s"][region] for step in steps])
+        assert result["flows_m3_s"][region] == pytest.approx(mean, rel=1e-6)
+    assert result["mach"] == steps[-1]["mach"]
+    assert result["residual"] < 1e-3
+
+    launched.launch(inflows[0])
+    launched.reset(stepped.rho.numpy(), stepped.u.numpy())
+    with pytest.raises(RuntimeError, match="Nothing was launched"):
+        launched.sync()
+    stepped.close()
+    launched.close()
+
+
+@pytest.mark.requires_gpu
+def test_held_outlets_keep_their_capacitor_pressure() -> None:
+    """A held outlet is a resistance to a constant pressure; a freed one fills."""
+    outlet = Windkessel(1e9, 5e9, 1e-11, 100.0)
+    flow = 0.01 * np.pi * RADIUS**2
+    solver = tube_solver(
+        outlet, dt=0.001, spacing=2e-4, sound_speed=1.0, viscosity=VISCOSITY
+    )
+    solver.hold_outlets(True)
+    for _ in range(300):
+        solver.launch(flow)
+    solver.sync()
+    step = solver.step(flow)
+    assert outlet.pressure == pytest.approx(100.0, rel=1e-6)
+    assert step["pressures_pa"][2] == pytest.approx(
+        100.0 + 1e9 * step["flows_m3_s"][2], rel=1e-3
+    )
+    solver.hold_outlets(False)
+    solver.step(flow)
+    assert outlet.pressure > 101.0
+    solver.close()
+
+
+@pytest.mark.requires_gpu
+@pytest.mark.parametrize("spacing", [2e-4, 1e-4])
+def test_a_flow_continues_on_another_lattice(spacing: float) -> None:
+    """The started flow is that of its source, and steps on from there.
+
+    The outlet starts far from the pressure of the source, so that a pressure or a
+    reference pressure that is not carried over shows. The sound speed gives both
+    lattices a whole number of steps, so that they store the same blood.
+    """
+
+    def solver(spacing: float, pressure: float) -> WarpFlowLB:
+        return tube_solver(
+            Windkessel(1e9, 5e9, 1e-11, pressure),
+            dt=0.001,
+            spacing=spacing,
+            sound_speed=1.15,
+            viscosity=VISCOSITY,
+        )
+
+    flow = 0.01 * np.pi * RADIUS**2
+    source, started = solver(2e-4, 100.0), solver(spacing, 900.0)
+    for _ in range(100):
+        source.launch(flow)
+    with pytest.raises(RuntimeError, match="Call sync"):
+        started.start_from(source)
+    source.sync()
+    started.start_from(source)
+
+    assert started.outlets[2].pressure == source.outlets[2].pressure
+    assert started._previous_inflow == source._previous_inflow
+    velocity, pressure = source.velocity(), source.pressure()
+    if spacing == source.spacing:
+        peak = np.abs(velocity).max()
+        np.testing.assert_allclose(started.velocity(), velocity, atol=1e-6 * peak)
+        np.testing.assert_allclose(started.pressure(), pressure, rtol=1e-6)
+    else:
+        fine, coarse = (
+            f.velocity()[middle_section(f), 2].sum() * f.spacing**2
+            for f in (started, source)
+        )
+        assert fine == pytest.approx(coarse, rel=0.03)
+        assert started.pressure().mean() == pytest.approx(pressure.mean(), rel=1e-3)
+    for _ in range(20):
+        step, expected = started.step(flow), source.step(flow)
+        assert step["residual"] < 1e-3
+        assert step["pressures_pa"][2] == pytest.approx(
+            expected["pressures_pa"][2], rel=0.01
+        )
+    source.close()
+    started.close()
+
+
+def test_a_flow_starts_only_from_the_same_outlets() -> None:
+    """Pressures of other outlets would be lost without a word."""
+    source, target = (WarpFlowLB.__new__(WarpFlowLB) for _ in range(2))
+    source._launches = 0
+    source.outlets, target.outlets = {2: None}, {2: None, 3: None}  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="same outlet regions"):
+        target.start_from(source)

@@ -21,11 +21,18 @@ boundary conditions and units belong to no solver.
 * :class:`Windkessel` - three-element (RCR) outlet model.
 * :class:`WarpFlowBase` - the interface of the Warp flow solvers.
 * :class:`WarpFlowNS` - P2/P1 incompressible Navier-Stokes on tetrahedra,
-  with a cuDSS-preconditioned GMRES solve in float32 or float64.
+  with a cuDSS-preconditioned GMRES solve in float32 or float64. The time scheme is
+  first order, or second order on a mesh at rest (``time_order=2``), which damps
+  eddies far less at a step of about 1 ms.
 * :class:`WarpFlowLB` - D3Q19 weakly compressible lattice-Boltzmann flow on
   the voxels of a closed lumen surface, with interpolated wall bounce-back,
   an exact-flux inlet and Windkessel outlets advanced every lattice step;
   with a margin its wall can move, refilling the lattice nodes it uncovers.
+  Several time steps can be queued and read at once, for an interactive display,
+  and a flow can start from that of another lattice
+  (:meth:`~WarpFlowLB.start_from`).
+* :class:`WarpFlowDeviceLB` - a rigid device, given as a closed surface, that is
+  inserted into, moved in and removed from a running :class:`WarpFlowLB`.
 * :class:`WarpCuDssFactor` - sparse direct factorization on the GPU with
   NVIDIA cuDSS.
 * :class:`WarpHyperelasticWall` - prestressed Neo-Hookean vessel wall.
@@ -44,7 +51,9 @@ imported from the subpackage, not from ``monai_physio``::
     from monai_physio.aorta import AortaFlowParameters, AortaWorkflowSimulateFlow1DNS
 
 * :class:`~monai_physio.aorta.AortaProcessGeometry` - centerline, section
-  areas, ports and netgen meshes of an aorta labelmap.
+  areas, ports and netgen meshes of an aorta labelmap, and the mesh of a lumen
+  surface with a device in it
+  (:meth:`~monai_physio.aorta.AortaProcessGeometry.surface_mesh`).
 * :class:`~monai_physio.aorta.AortaFlowParameters` - the per-patient inputs
   (systolic and diastolic blood pressure, heart rate), blood, Windkessel and
   wall parameters. The blood pressures are user-specified patient values
@@ -86,6 +95,15 @@ imported from the subpackage, not from ``monai_physio``::
   outlets and the settings. It reads them back to run the simulation again
   (:meth:`~monai_physio.aorta.AortaProcessFlowUSD.load_run`) and writes a case file
   that several runs share (:meth:`~monai_physio.aorta.AortaProcessFlowUSD.save_case`).
+* :class:`~monai_physio.aorta.AortaProcessFlowLiveLB` - the flow of a finished
+  rigid-wall 3D simulation, continued interactively on the lattice of
+  :class:`WarpFlowLB` with a device that can be placed, moved and removed. It
+  is slower than real time. At 1 mm it shows roughly how the flow is diverted
+  beside a device, but not the wake behind it or the force on it.
+  :meth:`~monai_physio.aorta.AortaProcessFlowLiveLB.refined` continues the flow
+  that is shown, with the device where it is, in a second session on a finer
+  lattice. ``monai-physio-view aorta_flow.usd --live`` shows it in a window
+  (:doc:`../viewing_usd`).
 * :class:`~monai_physio.aorta.AortaVisualizeFlow` - the files of a workflow
   result: the pressure and flow plot, the series, run record and summary
   (:meth:`~monai_physio.aorta.AortaVisualizeFlow.save_series`), and one OpenUSD
@@ -137,6 +155,9 @@ Module Reference
    :members:
 
 .. autoclass:: WarpFlowLB
+   :members:
+
+.. autoclass:: WarpFlowDeviceLB
    :members:
 
 .. autoclass:: WarpCuDssFactor
@@ -195,6 +216,9 @@ Requires the ``[aorta]`` extra (``monai-physio[aorta]``).
    :members:
 
 .. autoclass:: AortaProcessFlowUSD
+   :members:
+
+.. autoclass:: AortaProcessFlowLiveLB
    :members:
 
 .. autoclass:: AortaVisualizeFlow

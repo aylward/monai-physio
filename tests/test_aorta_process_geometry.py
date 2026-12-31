@@ -18,11 +18,12 @@ from typing import Any
 import itk
 import numpy as np
 import pytest
+import pyvista as pv
 from scipy.spatial import cKDTree
 
 pytest.importorskip("skimage")
 
-from monai_physio.aorta import AortaProcessGeometry
+from monai_physio.aorta import AortaProcessFlowLiveLB, AortaProcessGeometry
 from monai_physio.process_images import ProcessImages
 from monai_physio.process_tests import ProcessTests
 from monai_physio.process_volumetric_mesh import ProcessVolumetricMesh
@@ -350,6 +351,46 @@ def test_rigid_mesh_tags_ports(arch_geometry: dict[str, Any]) -> None:
     # Every port is narrower than 8 elements of 2 mm, so each is refined.
     assert set(mesh["port_element_size_mm"]) == {"root", "distal", "top"}
     assert all(size < 2.0 for size in mesh["port_element_size_mm"].values())
+
+
+@NETGEN
+@pytest.mark.requires_gpu
+def test_surface_mesh_keeps_a_device(arch_geometry: dict[str, Any]) -> None:
+    """Without a labelmap the lumen is meshed with a finely tiled sphere in it."""
+    tools = AortaProcessGeometry()
+    ball = pv.Icosphere(radius=2.5, center=(0.0, 0.0, 48.0), nsub=3)
+    stored = {k: v for k, v in arch_geometry.items() if k != "labelmap"}
+    with pytest.raises(ValueError, match="surface_mesh"):
+        tools.rigid_mesh(stored)
+    geometry = AortaProcessFlowLiveLB.with_device(
+        stored, np.asarray(ball.points), np.asarray(ball.regular_faces)
+    )
+    size = np.column_stack([ball.points, np.full(ball.n_points, 0.4)])
+    mesh = tools.surface_mesh(geometry, element_size_mm=2.0, size_points_mm=size)
+    points, tetrahedra = mesh["points_mm"], mesh["tetrahedra"]
+    faces, regions = mesh["boundary_faces"], mesh["boundary_regions"]
+    assert np.all(six_volumes(points, tetrahedra) > 0)
+    assert closed_and_outward(points, tetrahedra, faces) == pytest.approx(1, abs=1e-8)
+    assert set(np.unique(regions).tolist()) == {0, 10, 11, 12}
+    # The narrow ports have finer triangles, not only a finer size in the report.
+    for name in ("root", "distal"):
+        port = points[faces[regions == geometry["ports"][name]["label_id"]]]
+        lengths = np.linalg.norm(port - np.roll(port, 1, axis=1), axis=2)
+        assert np.median(lengths) < 1.4 * mesh["port_element_size_mm"][name], name
+
+    body = pv.PolyData.from_regular_faces(points, faces).connectivity()
+    ids = np.asarray(body.cell_data["RegionId"])
+    assert set(ids.tolist()) == {0, 1}
+    distance = np.linalg.norm(points[faces] - [0.0, 0.0, 48.0], axis=2).max(axis=1)
+    on_ball = ids == ids[np.argmin(distance)]
+    assert distance[on_ball].max() < 2.55
+    assert set(regions[on_ball].tolist()) == {0}
+    corners = points[faces[on_ball]]
+    edges = np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2)
+    assert np.median(edges) < 0.5
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    area = np.linalg.norm(normals, axis=1).sum() / 2
+    assert area == pytest.approx(4 * np.pi * 2.5**2, rel=0.02)
 
 
 @NETGEN

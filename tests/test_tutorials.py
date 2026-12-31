@@ -2077,3 +2077,39 @@ def test_tutorial_24_compares_flows_sampled_alike() -> None:
     # Matching the step means at the step ends would lag them by half a
     # step, an RMS difference of 0.56% of the peak flow here.
     assert differences["outlet_flow_rms_relative"] < 5e-4
+
+
+@pytest.mark.requires_gpu
+@pytest.mark.tutorial
+@pytest.mark.slow
+class TestTutorial26InsertDeviceAortaFlowLBChest3DCT:
+    """End-to-end test for tutorial_26_insert_device_aorta_flow_lb_chest_3d_ct.py.
+
+    Requires the ``[aorta]`` extra (``monai-physio[aorta]``).
+    """
+
+    _class_name = "tutorial_26_insert_device_aorta_flow_lb_chest_3d_ct"
+
+    # The averaged runs take about as long as the suite-wide 1200 s pytest-timeout
+    # backstop, which on Windows kills the whole run.
+    @pytest.mark.timeout(5400)
+    def test_run(self, test_directories: dict[str, Path]) -> None:
+        pytest.importorskip("skimage")
+        _require_files(
+            _TUTORIAL_OUTPUT / "tutorial_22_simulate_aorta_flow_3d_lb_chest_3d_ct",
+            "aorta_flow.usd",
+            "Run tutorial_22_simulate_aorta_flow_3d_lb_chest_3d_ct.py first.",
+        )
+
+        results = _run_tutorial_script(
+            "tutorial_26_insert_device_aorta_flow_lb_chest_3d_ct.py"
+        )
+        for path in results["files"].values():
+            assert Path(path).exists(), f"{path} should exist"
+        # The wake never repeats exactly, so neither the pictures nor the errors
+        # have a baseline: the script compares them with limits instead.
+        summary = results["summary"]
+        assert summary["max_mass_residual"] < 1e-3
+        for position in summary["positions"].values():
+            assert all(position["passed"].values()), position
+        assert summary["passed"]

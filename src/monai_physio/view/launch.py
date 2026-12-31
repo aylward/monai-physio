@@ -29,6 +29,7 @@ def launch_command(
     colormap: Optional[str] = None,
     color_range: Optional[tuple[float, float]] = None,
     flow: Optional[str] = None,
+    live: bool = False,
     control: bool = False,
 ) -> list[str]:
     """Return the command line that opens a USD file in the viewer.
@@ -50,6 +51,9 @@ def launch_command(
         color_range: Lower and upper color limits for ``color_by``.
         flow: Show the velocity field as ``"streamlines"``, ``"arrows"`` or
             ``"particles"`` (the default), or not at all with ``"none"``.
+        live: Continue the simulated blood flow of the file while it is shown,
+            with a sphere to put into it (``aorta`` extra). Not with ``rtx``,
+            ``time``, ``play``, ``loop=False``, ``color_by`` or ``control``.
         control: Obey the commands written to the viewer's standard input;
             see :mod:`monai_physio.view.process_control`.
     """
@@ -60,6 +64,7 @@ def launch_command(
         "--rtx": rtx,
         "--play": play,
         "--no-loop": not loop,
+        "--live": live,
         "--control": control,
     }
     command += [flag for flag, chosen in flags.items() if chosen]
@@ -104,6 +109,7 @@ def launch(
     colormap: Optional[str] = None,
     color_range: Optional[tuple[float, float]] = None,
     flow: Optional[str] = None,
+    live: bool = False,
     control: bool = False,
 ) -> subprocess.Popen[bytes]:
     """Open a USD file in a viewer process and return at once.
@@ -136,6 +142,7 @@ def launch(
         colormap=colormap,
         color_range=color_range,
         flow=flow,
+        live=live,
         control=control,
     )
     # A session of its own, so closing the caller's terminal leaves the viewer.

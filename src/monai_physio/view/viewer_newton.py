@@ -22,6 +22,7 @@ from numpy.typing import NDArray
 
 from .image_slice_gl import ImageSliceGL
 from .interactor import TrackballInteractor, view_ray
+from .overlay import FrameOverlay
 from .panels import Listed, ViewerPanels
 from .process_control import ProcessControl
 from .process_cutting_plane import CuttingTarget, ProcessCuttingPlane
@@ -29,6 +30,7 @@ from .process_usd_source import ProcessUSDSource
 from .viewer_base import ViewerBase
 from .visualize_arrays import VisualizeArrays
 from .visualize_base import LayerTarget, TissueLook, VisualizeBase
+from .visualize_flow_live import VisualizeFlowLive
 from .visualize_flow_usd import VisualizeFlowUSD
 from .visualize_image import VisualizeImage
 from .visualize_image_usd import VisualizeImageUSD
@@ -669,6 +671,8 @@ class ViewerNewton(ViewerBase):
         super().__init__(layers, loop=loop)
         if renderer not in self.RENDERERS:
             raise ValueError(f"renderer must be one of {self.RENDERERS}")
+        if renderer == "rtx" and self.live is not None:
+            raise ValueError("A live flow needs the OpenGL renderer")
         import newton.viewer as newton_viewer
 
         self.viewer: Any
@@ -722,6 +726,10 @@ class ViewerNewton(ViewerBase):
         self._light_authored = False
         self._light_warned = False
         self._space_down = False
+        #: The handle that moves the device of a live flow, and whether it is
+        #: dragged. Newton moves the transform in place.
+        self._handle: Any = None
+        self._dragged = False
         self._target = _NewtonTarget(self.viewer, rtx=renderer == "rtx")
         self.cutting_plane = ProcessCuttingPlane()
         self._cut_target = CuttingTarget(self._target, self.cutting_plane)
@@ -755,6 +763,33 @@ class ViewerNewton(ViewerBase):
         return any(
             layer.shown for layer in self.layers if isinstance(layer, VisualizeFlowUSD)
         )
+
+    @property
+    def live(self) -> Optional[VisualizeFlowLive]:
+        """The layer of a running flow, if one is shown."""
+        return next(
+            (layer for layer in self.layers if isinstance(layer, VisualizeFlowLive)),
+            None,
+        )
+
+    def _move_device(self, live: VisualizeFlowLive) -> None:
+        """Offer Newton's handle at the device, and move the device after it.
+
+        The handle returns to the device when it is let go.
+        """
+        if not live.inserted or live.center_m is None:
+            self._handle, self._dragged = None, False
+            return
+        dragged = self._handle is not None and bool(self.viewer.gizmo_is_using)
+        if dragged or self._dragged:
+            # Also after the last motion, which comes with the release.
+            live.move(np.array(wp.transform_get_translation(self._handle)))
+        if self._dragged and not dragged:
+            live.drop()
+        self._dragged = dragged
+        if not dragged:
+            self._handle = wp.transform(wp.vec3(*live.center_m), wp.quat_identity())
+        self.viewer.log_gizmo("device", self._handle, rotate=())
 
     def open_usd(self, source: ProcessUSDSource) -> None:
         """Show a USD file in place of the USD file that is shown.
@@ -849,8 +884,11 @@ class ViewerNewton(ViewerBase):
             self.pick_camera(next(iter(self.cameras)))
 
     def _reload(self) -> None:
-        """Show the USD file again if it was rewritten."""
-        if self.source is None or not self.source.changed():
+        """Show the USD file again if it was rewritten.
+
+        A live flow goes on: it was started from the file as it was.
+        """
+        if self.source is None or self.live is not None or not self.source.changed():
             return
         try:
             self._show_usd(self.source.layers(loop=self.loop))
@@ -1014,9 +1052,14 @@ class ViewerNewton(ViewerBase):
                 self.command(message, arrays)
         self._reload()
         now = time.perf_counter()
-        self.step(now - self._last_frame_s)
+        elapsed_s = now - self._last_frame_s
+        self.step(elapsed_s)
         self._last_frame_s = now
         self.viewer.begin_frame(self.time_s)
+        live = self.live
+        if live is not None:
+            self._move_device(live)
+            live.run(elapsed_s)
         if self._retired:
             # No name keeps a retired layer, so its stage is closed before
             # the copies of its file are removed below.
@@ -1227,10 +1270,19 @@ class ViewerNewton(ViewerBase):
         return np.asarray(self.viewer.get_frame().numpy(), dtype=np.uint8)
 
     def screenshot(self, path: Path) -> None:
-        """Save the current view to an image file."""
+        """Save the current view to an image file; that of a live flow says so."""
         from PIL import Image
 
-        Image.fromarray(self.pixels()).save(path)
+        pixels, live = self.pixels(), self.live
+        if live is not None:
+            pixels = FrameOverlay(pixels).compose(
+                header=f"{live.label}\n{live.status}",
+                caption="\n".join(live.CAVEATS),
+                title=live.fields["speed"][0],
+                colormap=live.colormap if live.shows_speed else None,
+                limits=live.speed_limits(),
+            )
+        Image.fromarray(pixels).save(path)
 
     def close(self) -> None:
         """Close the window and discard the layers."""
@@ -1256,8 +1308,12 @@ class ViewerNewton(ViewerBase):
         ]
 
     def _panels(self, imgui: Any) -> None:
-        """The scene, time, cutting plane, view and about panels."""
-        panels = ViewerPanels(imgui)
+        """The live flow, scene, time, cutting plane, view and about panels.
+
+        A live flow has no time to set.
+        """
+        panels, live = ViewerPanels(imgui), self.live
+        camera = None if live is None else panels.live_flow(live)
         listed = self._listed()
         if listed:
             if self.selection[0] >= len(listed):
@@ -1266,20 +1322,22 @@ class ViewerNewton(ViewerBase):
             self.selection = panels.scene(listed, self.selection)
             if flowing != self._flowing():
                 self._reveal_flow()
-        panels.time(self)
+        if live is None:
+            panels.time(self)
         panels.cutting_plane(self.cutting_plane)
-        camera = panels.view(list(self.cameras))
+        camera = panels.view(list(self.cameras)) or camera
         if camera is not None:
             self.pick_camera(camera)
         panels.about()
 
     def _overlays(self, imgui: Any) -> None:
-        """Probe on Ctrl+click, and draw the scalar bars.
+        """Probe on Ctrl+click, and draw the scalar bars and a caption.
 
         One bar is that of the selected surface or in-memory item if it is
         colored by a value, else of the first that is; one is the speed, and one
         the displacement, of the first flow layer that shows it, and one the field
-        of a cut face that no other bar shows.
+        of a cut face that no other bar shows. The caption says what a live flow
+        is, and why its device does not follow its handle.
         """
         self._probe_on_click(imgui)
         bars: list[tuple[str, str, tuple[float, float]]] = []
@@ -1323,6 +1381,14 @@ class ViewerNewton(ViewerBase):
             legend = layer.scalar_bar()
             if legend is not None:
                 bars.append(legend)
+        live = self.live
+        if live is not None:
+            lines = [live.label]
+            if live.inserted:
+                lines.append(live.CAVEATS[0])
+            if live.problem:
+                lines.append(live.problem)
+            ViewerPanels(imgui).caption(lines, self._viewport(imgui))
         for column, (label, colormap, limits) in enumerate(bars):
             ViewerPanels(imgui).scalar_bar(
                 label, colormap, limits, self._viewport(imgui), column

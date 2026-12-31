@@ -72,6 +72,12 @@ class ParametersChest3DCT(ParametersBase):
         lattice_spacing_mm: Lattice spacing of Tutorials 22 and 23.
         fsi_lb_beats: Heart beats Tutorial 23 simulates.
         fsi_lb_dt_s: Tutorial 23's coupling step and series interval.
+        device_diameter_mm: Diameter of the sphere of Tutorial 26.
+        device_arc_lengths_mm: Its two positions, as distances along the aorta's
+            centerline from the root end.
+        device_runs: Runs that Tutorial 26 averages of every kind.
+        device_beats: Heart beats that it averages of every run. The wake differs
+            from beat to beat; with 6 its scatter hides what is compared.
         frame_interval_s: Interval of the fields Tutorials 20-23 save.
         share_case: Whether the USD files of Tutorials 19-23 refer to one case
             file with the aorta and the chest CT, instead of holding both each.
@@ -115,6 +121,10 @@ class ParametersChest3DCT(ParametersBase):
     lattice_spacing_mm: float = 1.0
     fsi_lb_beats: int = 3
     fsi_lb_dt_s: float = 0.0025
+    device_diameter_mm: float = 10.0
+    device_arc_lengths_mm: tuple[float, float] = (175.0, 205.0)
+    device_runs: int = 3
+    device_beats: int = 24
     frame_interval_s: float = 0.03
     share_case: bool = False
 

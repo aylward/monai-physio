@@ -21,6 +21,7 @@ import numpy as np
 from .process_cutting_plane import ProcessCuttingPlane
 from .viewer_base import ViewerBase
 from .visualize_arrays import VisualizeArrays
+from .visualize_flow_live import VisualizeFlowLive
 from .visualize_flow_usd import VisualizeFlowUSD
 from .visualize_image import VisualizeImage
 from .visualize_usd import VisualizeUSD
@@ -646,9 +647,10 @@ class ViewerPanels:
             counted, count = self.imgui.slider_int(
                 "particles", layer.particle_count, 100, 200000
             )
-            stepped, step = self.imgui.slider_float(
-                "step (ms)", 1e3 * layer.particle_step_s, 0.05, 20.0
-            )
+            stepped, step = False, 1e3 * layer.particle_step_s
+            # The particles of a live flow take the time steps of the flow.
+            if not isinstance(layer, VisualizeFlowLive):
+                stepped, step = self.imgui.slider_float("step (ms)", step, 0.05, 20.0)
             trailed, trail = self.imgui.slider_int("trail", layer.trail_length, 0, 64)
             sized, radius = self.imgui.slider_float(
                 "size (mm)", 1e3 * layer.particle_radius_m, 0.05, 5.0
@@ -670,6 +672,66 @@ class ViewerPanels:
         )
         if changed and speed > 0.0:
             layer.set_speed_limit(speed / factor)
+
+    def live_flow(
+        self, layer: VisualizeFlowLive, title: str = "Live flow"
+    ) -> Optional[str]:
+        """Run, pause, hold and reset a live flow, and insert, resize and remove
+        its device, which is moved by its handle in the view.
+
+        Args:
+            layer: The layer of the live flow.
+            title: Header of the panel.
+
+        Returns:
+            ``"device"`` when the button that looks at the device was pressed, else
+            ``None``.
+        """
+        if not self._header(title, True):
+            return None
+        camera = None
+        self.imgui.push_id(title)
+        try:
+            with self._box("Blood flow"):
+                if self.imgui.button("pause" if layer.running else "run"):
+                    layer.set_running(not layer.running)
+                self.imgui.same_line()
+                if self.imgui.button("reset"):
+                    layer.reset()
+                self.imgui.same_line()
+                changed, held = self.imgui.checkbox("hold phase", layer.flow.held)
+                if changed:
+                    layer.hold(held)
+                self.imgui.text(layer.status)
+                self.imgui.text(
+                    f"{layer.speed:.2f} of real time" if layer.running else "paused"
+                )
+            with self._box("Device"):
+                if self.imgui.button("remove" if layer.inserted else "insert"):
+                    if layer.inserted:
+                        layer.remove()
+                    else:
+                        layer.insert()
+                if layer.inserted:
+                    self.imgui.same_line()
+                    if self.imgui.button("look at it"):
+                        camera = "device"
+                smallest, largest = layer.RADII_M
+                changed, radius = self.imgui.slider_float(
+                    "radius (mm)", 1e3 * layer.radius_m, 1e3 * smallest, 1e3 * largest
+                )
+                if changed:
+                    layer.set_radius(1e-3 * radius)
+                if layer.problem:
+                    self.imgui.text_wrapped(layer.problem)
+                elif layer.inserted:
+                    self.imgui.text_wrapped("Drag its handle in the view to move it")
+            with self._box("What this shows"):
+                for line in (layer.label, *layer.CAVEATS):
+                    self.imgui.text_wrapped(line)
+            return camera
+        finally:
+            self.imgui.pop_id()
 
     def time(self, viewer: ViewerBase, title: str = "Time") -> None:
         """Scrub, play and step the clock of a viewer, like a music player.
@@ -799,6 +861,37 @@ class ViewerPanels:
         self.imgui.text(self.CREDIT)
         for label, url in self.LINKS:
             self.imgui.text_link_open_url(label, url)
+
+    def caption(
+        self, lines: Sequence[str], viewport: tuple[float, float, float, float]
+    ) -> None:
+        """Draw lines of text on a dark ground at the lower edge of the 3D view.
+
+        Args:
+            lines: The lines, the first one on top.
+            viewport: Left, top, width and height [pixels] of the 3D view in the
+                window.
+        """
+        draw = self.imgui.get_foreground_draw_list()
+        x, y, width, height = viewport
+        line = self.imgui.get_text_line_height()
+        white, ground = (
+            self.imgui.color_convert_float4_to_u32(self.imgui.ImVec4(*color))
+            for color in ((1.0, 1.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.6))
+        )
+        top = y + height - (1.2 * len(lines) + 1.0) * line
+        middle = x + width / 2.0
+        half = max(self.imgui.calc_text_size(text).x for text in lines) / 2.0 + line
+        draw.add_rect_filled(
+            self.imgui.ImVec2(middle - half, top - 0.4 * line),
+            self.imgui.ImVec2(middle + half, top + (1.2 * len(lines) + 0.2) * line),
+            ground,
+        )
+        for index, text in enumerate(lines):
+            left = middle - self.imgui.calc_text_size(text).x / 2.0
+            draw.add_text(
+                self.imgui.ImVec2(left, top + 1.2 * index * line), white, text
+            )
 
     def scalar_bar(
         self,

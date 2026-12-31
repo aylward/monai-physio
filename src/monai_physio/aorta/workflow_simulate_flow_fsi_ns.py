@@ -114,6 +114,18 @@ class AortaWorkflowSimulateFlowFSINS(
             raise ValueError(f"spacing_mm must be > 0, got {spacing_mm}")
         self.spacing_mm = spacing_mm
 
+    def set_time_order(self, time_order: int) -> None:
+        """Refuse any time scheme but the first-order one.
+
+        Args:
+            time_order: 1, the default.
+
+        Raises:
+            ValueError: If it is not 1.
+        """
+        if time_order != 1:
+            raise ValueError("A moving wall needs the first-order time scheme")
+
     #: Interface quasi-Newton settings of :class:`WarpFluidStructureNS`,
     #: those of ``experiments/BloodFlow-3D-FSI-Simpleware-Warp`` except a
     #: looser absolute tolerance, since float32 blood solves hold the
@@ -127,7 +139,7 @@ class AortaWorkflowSimulateFlowFSINS(
     }
     GEOMETRY_SPACING: ClassVar[str] = "spacing_mm"
     SETTINGS: ClassVar[tuple[str, ...]] = (
-        *AortaWorkflowSimulateFlow3DNS.SETTINGS,
+        *(n for n in AortaWorkflowSimulateFlow3DNS.SETTINGS if n != "time_order"),
         "spacing_mm",
         "collar_mm",
     )

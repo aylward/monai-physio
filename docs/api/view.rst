@@ -27,6 +27,8 @@ with::
 :class:`~monai_physio.view.visualize_usd.VisualizeUSD` plays the surfaces of a
 USD file, :class:`VisualizeFlowUSD` a velocity or displacement field in it, on a
 tetrahedral mesh or a grid, and :class:`VisualizeImageUSD` slices of its medical images.
+:class:`VisualizeFlowLive` shows a flow that is simulated while it is watched, with a
+device in it, as ``monai-physio-view FILE --live`` does.
 
 .. autoclass:: RecordUSD
    :members:
@@ -41,6 +43,12 @@ tetrahedral mesh or a grid, and :class:`VisualizeImageUSD` slices of its medical
    :members:
 
 .. autoclass:: VisualizeFlowUSD
+   :members:
+
+.. autoclass:: VisualizeFlowLive
+   :members:
+
+.. autoclass:: monai_physio.view.visualize_flow_live.LiveFlow
    :members:
 
 .. autoclass:: VisualizeImage

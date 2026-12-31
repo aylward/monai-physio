@@ -443,9 +443,11 @@ values of its type:
 ``heart_rate_bpm``, ``systolic_pressure_mmhg``, ``diastolic_pressure_mmhg``, and
 ``start_time_s``, the simulated time at time 0 of the file. The numerical settings
 are ``cycles``, ``dt_s``, ``frame_interval_s``, ``element_size_mm``, ``spacing_mm``,
-``precision``, ``sound_speed_m_s``, ``smagorinsky``, ``geometry_spacing_mm``,
-``margin_mm``, ``collar_mm`` and ``meshed_wall_thickness_mm``; a run has those that its
-workflow uses. A thin wall is meshed thicker than it is, with a Young's modulus that is
+``precision``, ``time_order``, ``sound_speed_m_s``, ``smagorinsky``,
+``geometry_spacing_mm``, ``margin_mm``, ``collar_mm`` and
+``meshed_wall_thickness_mm``; a run has those that its workflow uses. A rigid-wall
+Navier-Stokes run without ``time_order`` is first order.
+A thin wall is meshed thicker than it is, with a Young's modulus that is
 lower in proportion; the material has the values of the wall itself, and
 ``meshed_wall_thickness_mm`` the thickness of the mesh. Step-by-step records stay in ``steps.npz``, ``run.json`` and
 ``summary.json`` beside the USD file.

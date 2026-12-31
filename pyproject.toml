@@ -380,6 +380,7 @@ module = [
   "tutorial_20_simulate_aorta_flow_3d_ns_chest_3d_ct",
   "tutorial_21_simulate_aorta_flow_fsi_ns_chest_3d_ct",
   "tutorial_25_view_usd_slicer_heart_4d_ct",
+  "tutorial_26_insert_device_aorta_flow_lb_chest_3d_ct",
 ]
 disable_error_code = ["import-not-found", "import-untyped"]
 

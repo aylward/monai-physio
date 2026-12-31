@@ -31,7 +31,9 @@ fluid; nodes that the wall uncovers are refilled at the equilibrium of their
 neighbors' mean density and velocity, as in Lallemand and Luo (2003).
 
 One call of :meth:`WarpFlowLB.step` advances an even number of lattice
-steps that make up ``dt``; they run as one CUDA graph. The lattice time step
+steps that make up ``dt``; they run as one CUDA graph. For an interactive
+display :meth:`WarpFlowLB.launch` queues several such steps and
+:meth:`WarpFlowLB.sync` reads their results once. The lattice time step
 follows from an artificial sound speed: the lattice is weakly compressible,
 so the sound speed must be well above the flow speed and its compliance
 ``V / (rho c^2)`` well below the outlets' compliance.
@@ -46,6 +48,7 @@ from typing import Any, ClassVar, Optional
 
 import numpy as np
 import warp as wp
+from scipy.ndimage import map_coordinates
 from scipy.spatial import cKDTree
 
 from .process_flow_boundaries import Windkessel
@@ -569,6 +572,19 @@ def stream_collide(
 
 
 @wp.kernel
+def begin_step(
+    counter: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    inflow: wp.array(dtype=wp.float64),  # type: ignore[valid-type]
+    start: wp.float64,
+    end: wp.float64,
+) -> None:
+    """Restart the count of lattice steps and set the ends of the inflow ramp."""
+    counter[0] = 0
+    inflow[0] = start
+    inflow[1] = end
+
+
+@wp.kernel
 def reduce_state(
     fluid: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
     populations: wp.array2d(dtype=wp.float32),  # type: ignore[valid-type]
@@ -586,6 +602,44 @@ def reduce_state(
         mass += wp.float64(populations[i, node])
     wp.atomic_add(totals, 0, mass)
     wp.atomic_max(peak, 0, wp.length(velocity[node]))
+
+
+@wp.kernel
+def exchange_momentum(
+    beside: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    body: wp.array2d(dtype=wp.int32),  # type: ignore[valid-type]
+    neighbor: wp.array2d(dtype=wp.int32),  # type: ignore[valid-type]
+    fraction: wp.array2d(dtype=wp.float32),  # type: ignore[valid-type]
+    source: wp.array2d(dtype=wp.float32),  # type: ignore[valid-type]
+    total: wp.array(dtype=wp.vec3d),  # type: ignore[valid-type]
+) -> None:
+    """Sum the momentum that the links cut by a body give it in a lattice step.
+
+    *body* is not negative at the links that the body may cut, and *beside* is not
+    zero at the nodes that have such a link. The population that a link returns is
+    that of :func:`stream_collide`'s interpolated bounce-back.
+    """
+    node = wp.tid()
+    if beside[node] == 0:
+        return
+    force = wp.vec3(0.0)
+    for i in range(1, 19):
+        if neighbor[i, node] >= 0 or body[i, node] < 0:
+            continue
+        back = BACK[i]
+        outgoing = source[back, node]
+        q = fraction[i, node]
+        returned = outgoing
+        if q < 0.5:
+            further = neighbor[back, node]
+            if further >= 0:
+                returned = 2.0 * q * outgoing + (1.0 - 2.0 * q) * source[back, further]
+        else:
+            returned = (
+                outgoing / (2.0 * q) + (2.0 * q - 1.0) / (2.0 * q) * source[i, node]
+            )
+        force += (outgoing + returned) * DIRECTION[back]
+    wp.atomic_add(total, 0, wp.vec3d(force))
 
 
 @wp.kernel
@@ -856,6 +910,10 @@ class WarpFlowLB(WarpFlowBase):
         self.rho = wp.zeros(self.n, dtype=wp.float32)
         self.u = wp.zeros(self.n, dtype=wp.vec3)
         self.populations = [wp.empty((19, self.n), dtype=wp.float32) for _ in range(2)]
+        # Steps launched since the last :meth:`sync`, and the mass that moving
+        # walls added in them.
+        self._launches = 0
+        self._wall_mass = 0.0
         self.reset(self.rho.numpy(), self.u.numpy())
         self._previous_inflow = 0.0
         self.graph: Any = None
@@ -1057,7 +1115,11 @@ class WarpFlowLB(WarpFlowBase):
 
     def reset(self, rho: np.ndarray, velocity: np.ndarray) -> None:
         """Set the populations to equilibrium at lattice density deviations and
-        velocities."""
+        velocities.
+
+        Launched steps that wait for :meth:`sync` are dropped.
+        """
+        self._launches = 0
         self.rho.assign(np.asarray(rho, dtype=np.float32))
         self.u.assign(np.asarray(velocity, dtype=np.float32))
         wp.launch(
@@ -1075,6 +1137,61 @@ class WarpFlowLB(WarpFlowBase):
         self.mass = float(
             np.sum(self.populations[0].numpy()[:, fluid], dtype=np.float64)
         )
+
+    def start_from(self, other: WarpFlowLB) -> None:
+        """Take over the present flow of another lattice of the same vessel.
+
+        Pressure and velocity are interpolated from the fluid nodes of *other*. In
+        a cell that its wall cuts the weights of the fluid corners are scaled to one;
+        a node beside no fluid node takes the pressure of the nearest one, at rest.
+        On another spacing this changes the flow through a section by about 1%. The
+        outlet pressures and the start of the inflow ramp are copied, but not held
+        outlets or the velocity of a wall.
+
+        The populations start at equilibrium, without the viscous stress, so the flow
+        is disturbed at first. In an aorta at peak inflow, continued on the same
+        lattice, the pressure was up to 0.8 mmHg off within the first 20 ms. The force
+        on a sphere in it was up to 40% off, and up to 20% after 40 ms: do not use
+        :meth:`wall_force` before the disturbance has died out.
+
+        Args:
+            other: Flow with the same outlet regions. Its spacing, its time step and
+                the devices in it may differ.
+
+        Raises:
+            RuntimeError: If launched steps of *other* wait for :meth:`sync`.
+            ValueError: If the outlet regions differ.
+        """
+        if other._launches:
+            raise RuntimeError("Call sync on the other flow first")
+        if set(other.outlets) != set(self.outlets):
+            raise ValueError("The two flows must have the same outlet regions")
+        fluid = other.fluid_nodes()
+        pressure, velocity = other.pressure()[fluid], other.velocity()[fluid]
+        # The grid of *other* with a layer of empty nodes around it.
+        cells = tuple((other.nodes[fluid] + 1).T)
+        grid = np.zeros(other.nodes.max(axis=0) + 3)
+        position = ((self.node_points - other.origin) / other.spacing + 1).T
+
+        def weighted_sum(values: np.ndarray | float) -> np.ndarray:
+            """Interpolate node values, counting nodes that are not fluid as 0."""
+            grid[cells] = values
+            return np.asarray(map_coordinates(grid, position, order=1))
+
+        weight = weighted_sum(1.0)
+        beside = weight > 1e-6
+        scale = np.divide(1.0, weight, out=np.zeros(self.n), where=beside)
+        own_pressure = weighted_sum(pressure) * scale
+        own_velocity = np.stack([weighted_sum(v) * scale for v in velocity.T], axis=1)
+        nearest = cKDTree(other.node_points[fluid]).query(self.node_points[~beside])[1]
+        own_pressure[~beside] = pressure[nearest]
+        self.reset(
+            3 * (own_pressure - self.reference_pressure) / self.pressure_unit,
+            own_velocity / self.speed_unit,
+        )
+        self._previous_inflow = other._previous_inflow
+        for region, model in other.outlets.items():
+            self.outlets[region].pressure = model.pressure
 
     def _capture(self) -> Any:
         """Capture the lattice steps of one :meth:`step` as a CUDA graph."""
@@ -1161,27 +1278,63 @@ class WarpFlowLB(WarpFlowBase):
             ``1e-6`` per node at rest), and ``"mach"``, the
             largest speed over the lattice sound speed.
         """
+        self.launch(inlet_flow)
+        return self.sync()
+
+    def launch(self, inlet_flow: float) -> None:
+        """Queue ``dt`` of flow on the GPU, without waiting for it if the wall rests.
+
+        The outlets keep advancing on the GPU, so any number of launches gives
+        the flow of as many :meth:`step` calls. :meth:`sync` must follow before
+        the outlets' ``pressure`` or :meth:`state` is used. With a moving wall
+        every launch waits for those before it, to read the flux of the wall.
+
+        Args:
+            inlet_flow: As for :meth:`step`.
+        """
         if self.graph is None:
             self.graph = self._capture()
+        if self._launches == 0:
+            self._wall_mass = 0.0
+            self.flux_sum.zero_()
+            self.capacitor.assign(
+                np.array([self.outlets[r].pressure for r in sorted(self.outlets)])
+            )
         scale = self.lattice_dt / self.spacing**3
-        self.inflow.assign(
-            np.array([self._previous_inflow, inlet_flow], dtype=np.float64) * scale
+        # A kernel, not an upload, so that launches already queued keep theirs.
+        wp.launch(
+            begin_step,
+            dim=1,
+            inputs=[
+                self.counter,
+                self.inflow,
+                wp.float64(self._previous_inflow * scale),
+                wp.float64(inlet_flow * scale),
+            ],
         )
         self._previous_inflow = float(inlet_flow)
-        self.counter.zero_()
-        self.flux_sum.zero_()
-        self.capacitor.assign(
-            np.array([self.outlets[r].pressure for r in sorted(self.outlets)])
-        )
         # Mass the walls add over the ramp of (k + 1) / N, k = 0..N-1.
-        wall_mass = 0.0
         if self.wall_moving:
-            wall_mass = (
+            self._wall_mass += (
                 self._wall_flux(self.wall_start) * (self.substeps - 1)
                 + self._wall_flux(self.wall_velocity) * (self.substeps + 1)
             ) / 2
         wp.capture_launch(self.graph)
         wp.copy(self.wall_start, self.wall_velocity)
+        self._launches += 1
+
+    def sync(self) -> dict[str, Any]:
+        """Wait for the queued launches and update the outlet Windkessels.
+
+        Returns:
+            The entries of :meth:`step`, with the flows and the residual over all
+            steps launched since the last call.
+
+        Raises:
+            RuntimeError: If nothing was launched since the last call.
+        """
+        if self._launches == 0:
+            raise RuntimeError("Nothing was launched since the last sync")
         crossed = self.flux_sum.numpy()
         self.totals.zero_()
         self.peak.zero_()
@@ -1197,11 +1350,13 @@ class WarpFlowLB(WarpFlowBase):
             ],
         )
         mass = float(self.totals.numpy()[0])
-        balance = mass - self.mass + float(crossed.sum()) - wall_mass
+        balance = mass - self.mass + float(crossed.sum()) - self._wall_mass
         size = max(float(np.abs(crossed).sum()), 1e-6 * self.n)
         self.mass = mass
         flows = {
-            region: float(crossed[slot]) * self.flux_to_flow / self.substeps
+            region: float(crossed[slot])
+            * self.flux_to_flow
+            / (self.substeps * self._launches)
             for slot, region in enumerate(self.ports)
         }
         capacitor = self.capacitor.numpy()
@@ -1210,12 +1365,29 @@ class WarpFlowLB(WarpFlowBase):
         for index, region in enumerate(sorted(self.outlets)):
             self.outlets[region].pressure = float(capacitor[index])
             pressures[region] = float(outlet_pressure[index])
+        self._launches = 0
         return {
             "flows_m3_s": flows,
             "pressures_pa": pressures,
             "residual": abs(balance) / size,
             "mach": float(self.peak.numpy()[0]) * np.sqrt(3),
         }
+
+    def hold_outlets(self, held: bool) -> None:
+        """Freeze or free the capacitors of the outlet Windkessels.
+
+        With a constant inflow a held outlet keeps the pressure of its capacitor
+        plus that across its proximal resistance, so one phase of the beat can
+        be shown for any time. Free outlets would fill toward the steady
+        pressure of that inflow.
+
+        Args:
+            held: Whether the capacitors keep their pressure.
+        """
+        values = np.array([self._rcr(self.outlets[r]) for r in sorted(self.outlets)])
+        if held:
+            values[:, 1:] = 0.0, 1.0
+        self.rcr.assign(values)
 
     def fluid_nodes(self) -> np.ndarray:
         """Return whether each lattice node is currently a fluid node."""
@@ -1249,6 +1421,78 @@ class WarpFlowLB(WarpFlowBase):
             return float("nan")
         lattice = np.asarray(self.rho[nodes].numpy(), dtype=np.float64) / 3.0
         return float(weights @ (self.reference_pressure + lattice * self.pressure_unit))
+
+    def wall_force(self, faces: np.ndarray) -> np.ndarray:
+        """Return the force of the blood on a part of the resting wall in N, now.
+
+        It is the momentum exchanged on the links that these triangles cut, as the
+        mean of the last two lattice steps: with a relaxation time near 1/2 a part
+        of the populations changes sign every lattice step, and the mean cancels
+        it. Pressure counts from the lattice's reference pressure, so the force is
+        that of the flow only for triangles that form a closed surface. A device
+        in the flow is not part of the wall.
+
+        Advance the flow by at least one time step after construction, :meth:`reset`,
+        :meth:`restore` or :meth:`start_from`: until then the force is meaningless.
+
+        Args:
+            faces: Indices or a mask of wall triangles, not of ports.
+
+        Raises:
+            ValueError: If a triangle belongs to a port.
+        """
+        return self.link_force(*self.wall_links(faces))
+
+    def wall_links(self, faces: np.ndarray) -> tuple[wp.array, wp.array]:
+        """Return the links that some wall triangles cut, for :meth:`link_force`.
+
+        To find them takes longer than the force itself, so keep them to read the
+        force often. They hold until the wall or a device moves.
+
+        Args:
+            faces: As for :meth:`wall_force`.
+
+        Raises:
+            ValueError: If a triangle belongs to a port.
+        """
+        chosen = np.zeros(len(self.surface_faces), dtype=bool)
+        chosen[faces] = True
+        if (self.face_slot.numpy()[chosen] >= 0).any():
+            raise ValueError("The triangles must belong to the wall")
+        links = chosen[self.face.numpy()] & self._crossing()
+        if self.margin == 0:
+            # A device cuts links whose other end is a node of the lattice.
+            links &= self.lattice_neighbor.numpy() < 0
+        return (
+            wp.array(links.any(axis=0).astype(np.int32), dtype=wp.int32),
+            wp.array(links.astype(np.int32) - 1, dtype=wp.int32, ndim=2),
+        )
+
+    def link_force(self, beside: wp.array, body: wp.array) -> np.ndarray:
+        """Return the force in N on a body that is known by the links it cuts.
+
+        As for :meth:`wall_force`, advance the flow after it was set.
+
+        Args:
+            beside: Not zero at the nodes that have such a link.
+            body: Not negative at the links of every node that the body may cut.
+        """
+        total = wp.zeros(1, dtype=wp.vec3d)
+        for populations in self.populations:
+            wp.launch(
+                exchange_momentum,
+                dim=self.n,
+                inputs=[
+                    beside,
+                    body,
+                    self.neighbor,
+                    self.fraction,
+                    populations,
+                    total,
+                ],
+            )
+        unit = self.pressure_unit * self.spacing**2 / 2
+        return np.asarray(total.numpy()[0], dtype=np.float64) * unit
 
     def move(self, surface_points: np.ndarray) -> None:
         """Move the surface to new vertex positions and update the lattice.
@@ -1371,7 +1615,12 @@ class WarpFlowLB(WarpFlowBase):
         It holds the populations, the macroscopic fields, the inflow and wall
         velocity ramp starts, the lattice mass and the outlet pressures, not
         the surface position or the wall velocity set for the next step.
+
+        Raises:
+            RuntimeError: If launched steps wait for :meth:`sync`.
         """
+        if self._launches:
+            raise RuntimeError("Call sync before state")
         return {
             "populations": wp.clone(self.populations[0]),
             "wall_start": wp.clone(self.wall_start),
@@ -1383,7 +1632,11 @@ class WarpFlowLB(WarpFlowBase):
         }
 
     def restore(self, state: dict[str, Any]) -> None:
-        """Reset the flow to a :meth:`state` taken at the same surface position."""
+        """Reset the flow to a :meth:`state` taken at the same surface position.
+
+        Launched steps that wait for :meth:`sync` are dropped.
+        """
+        self._launches = 0
         wp.copy(self.populations[0], state["populations"])
         wp.copy(self.wall_start, state["wall_start"])
         wp.copy(self.rho, state["rho"])

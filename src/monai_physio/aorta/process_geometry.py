@@ -5,7 +5,8 @@
 - a 1D rigid model, which needs a centerline with section areas and the arc
   position of every branch outlet;
 - a 3D rigid model, which needs a lumen tetrahedral mesh whose boundary
-  triangles are tagged as wall or as a port (:meth:`rigid_mesh`);
+  triangles are tagged as wall or as a port (:meth:`rigid_mesh`, or
+  :meth:`surface_mesh` with a device in the lumen);
 - a 3D fluid-structure (FSI) model, which also needs a wall tetrahedral mesh
   that shares every wall triangle of the lumen exactly (:meth:`fsi_mesh`).
 
@@ -86,7 +87,8 @@ class AortaProcessGeometry(MONAIPhysioBase):
     CENTERLINE_SIGMA_MM = 3.0
 
     #: Ports narrower than ``port_cells_across`` elements are refined within
-    #: this many port radii of their center by :meth:`rigid_mesh`.
+    #: this many port radii of their center by :meth:`rigid_mesh` and
+    #: :meth:`surface_mesh`.
     PORT_ZONE_RADII = 1.5
 
     def __init__(self, log_level: int | str = logging.INFO) -> None:
@@ -796,9 +798,13 @@ class AortaProcessGeometry(MONAIPhysioBase):
 
         Raises:
             ImportError: If netgen, part of the ``[aorta]`` extra, is missing.
-            ValueError: If a port receives no boundary triangle.
+            ValueError: If the geometry has no labelmap, as one read from a flow
+                file (use :meth:`surface_mesh`), or if a port receives no
+                boundary triangle.
         """
         self._require_netgen()
+        if "labelmap" not in geometry:
+            raise ValueError("The geometry has no labelmap; use surface_mesh")
         started = time.perf_counter()
         flow = geometry["labelmap"]
         ports = geometry["ports"]
@@ -815,9 +821,79 @@ class AortaProcessGeometry(MONAIPhysioBase):
             contour_spacing_mm=spacing_mm,
             element_size_image=size_image,
         )[self.LUMEN_LABEL]
+        return self._lumen_mesh(mesh, geometry, element_size_mm, port_sizes, started)
+
+    def surface_mesh(
+        self,
+        geometry: Mapping[str, Any],
+        element_size_mm: float = 2.0,
+        port_cells_across: int = 8,
+        size_points_mm: Optional[np.ndarray] = None,
+    ) -> dict[str, Any]:
+        """Mesh the lumen inside ``geometry["surface"]`` with netgen.
+
+        Unlike :meth:`rigid_mesh` this needs no labelmap, so it also meshes a
+        geometry read from a flow file, and it keeps a device that
+        :meth:`AortaProcessFlowLiveLB.with_device` added to the surface.  Narrow
+        ports get finer elements as in :meth:`rigid_mesh`.
+
+        Args:
+            geometry: The result of :meth:`prepare` or of
+                :meth:`AortaProcessFlowUSD.load_run`.
+            element_size_mm: Target edge length away from small ports; netgen
+                makes some edges longer.
+            port_cells_across: Elements across the narrowest port diameter.
+            size_points_mm: Rows (x, y, z, size) that ask for finer elements
+                elsewhere, such as around a device; see
+                :meth:`ProcessVolumetricMesh.fill_surface_netgen`.
+
+        Returns:
+            The keys of :meth:`rigid_mesh`.  The region of a device's triangles
+            is 0, the wall.
+
+        Raises:
+            ImportError: If netgen, part of the ``[aorta]`` extra, is missing.
+            ValueError: If a port receives no boundary triangle.
+            RuntimeError: If netgen cannot mesh the surface.
+        """
+        self._require_netgen()
+        started = time.perf_counter()
+        zones = self._port_zones(geometry["ports"], element_size_mm, port_cells_across)
+        rows = [] if size_points_mm is None else [np.asarray(size_points_mm)]
+        for center, radius, size in zones.values():
+            axis = np.arange(-radius, radius + size / 4, size / 2)
+            offsets = np.stack(np.meshgrid(axis, axis, axis), axis=-1).reshape(-1, 3)
+            offsets = offsets[np.linalg.norm(offsets, axis=1) <= radius]
+            rows.append(
+                np.column_stack([center + offsets, np.full(len(offsets), size)])
+            )
+        mesh = self._volume_tools.fill_surface_netgen(
+            geometry["surface"],
+            element_size_mm,
+            np.concatenate(rows) if rows else None,
+        )
+        sizes = {name: size for name, (_, _, size) in zones.items()}
+        return self._lumen_mesh(mesh, geometry, element_size_mm, sizes, started)
+
+    def _lumen_mesh(
+        self,
+        mesh: pv.UnstructuredGrid,
+        geometry: Mapping[str, Any],
+        element_size_mm: float,
+        port_sizes: Mapping[str, float],
+        started: float,
+    ) -> dict[str, Any]:
+        """Return the arrays of a lumen mesh with its boundary triangles tagged.
+
+        Each boundary triangle takes the region of the nearest triangle of
+        ``geometry["surface"]``.
+
+        Raises:
+            ValueError: If a port receives no boundary triangle.
+        """
+        ports = geometry["ports"]
         points, tetrahedra = self._volume_tools.tetrahedra_arrays(mesh)
         faces = self._volume_tools.boundary_faces(tetrahedra)
-
         surface = geometry["surface"]
         centroids = points[faces].mean(axis=1)
         nearest = surface.find_closest_cell(centroids)
@@ -854,6 +930,22 @@ class AortaProcessGeometry(MONAIPhysioBase):
                 'extra: pip install "monai-physio[aorta]"'
             )
 
+    def _port_zones(
+        self,
+        ports: Mapping[str, Mapping[str, Any]],
+        element_size_mm: float,
+        port_cells_across: int,
+    ) -> dict[str, tuple[np.ndarray, float, float]]:
+        """Return the center, zone radius and element size of each narrow port."""
+        zones: dict[str, tuple[np.ndarray, float, float]] = {}
+        for name, port in ports.items():
+            radius = float(np.sqrt(port["area_mm2"] / np.pi))
+            size = 2 * radius / port_cells_across
+            if size < 0.9 * element_size_mm:
+                center = np.asarray(port["center_mm"])
+                zones[name] = (center, self.PORT_ZONE_RADII * radius, size)
+        return zones
+
     def _port_size_image(
         self,
         flow: itk.Image,
@@ -863,16 +955,7 @@ class AortaProcessGeometry(MONAIPhysioBase):
     ) -> tuple[Optional[itk.Image], dict[str, float]]:
         """Return the element-size image refining the narrow ports, if any."""
         spacing_mm = float(flow.GetSpacing()[0])
-        zones: dict[str, tuple[np.ndarray, float, float]] = {}
-        for name, port in ports.items():
-            radius = float(np.sqrt(port["area_mm2"] / np.pi))
-            size = 2 * radius / port_cells_across
-            if size < 0.9 * element_size_mm:
-                zones[name] = (
-                    np.asarray(port["center_mm"]),
-                    self.PORT_ZONE_RADII * radius,
-                    size,
-                )
+        zones = self._port_zones(ports, element_size_mm, port_cells_across)
         if not zones:
             return None, {}
         shape = itk.GetArrayViewFromImage(flow).shape

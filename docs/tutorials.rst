@@ -11,7 +11,7 @@ Tutorials
      <p class="mphysio-kicker">MONAI Physio tutorials</p>
      <h1>From a CT scan to an animated digital twin</h1>
      <p>
-       Twenty-five numbered stages across 44 Python scripts.
+       Twenty-six numbered stages across 45 Python scripts.
        Each one drives the real workflow classes end-to-end on downloadable
        data, shows what it produced, and ends with the handful of constants
        to change so it runs on your own scans. New to the toolkit? Tutorial 00
@@ -309,6 +309,12 @@ second run is cheap and later tutorials pick up earlier results automatically.
        <p>Play the animated heart USD in a lightweight Newton window, or from the monai-physio-view command.</p>
        <span class="mphysio-card__meta">Tutorial 1 output</span>
      </a>
+     <a class="mphysio-card" href="#tutorial-26-a-sphere-inserted-into-the-running-blood-flow-of-the-tutorial-13-aorta">
+       <span class="mphysio-card__number">26</span>
+       <h2>A Sphere Inserted Into the Running Blood Flow of the Tutorial 13 Aorta</h2>
+       <p>Insert, move and remove a sphere while the blood flows, and check the diverted flow against full simulations.</p>
+       <span class="mphysio-card__meta">Tutorial 22 output</span>
+     </a>
    </section>
 
 Recommended Run Order
@@ -371,6 +377,7 @@ or physics-informed cardiac motion and stress end-to-end on their own.
 22. **Tutorial 24** - after Tutorials 20-23, run on the same GPU, whose
     outputs it compares.
 23. **Tutorial 25** - after Tutorial 1, whose animated USD it plays.
+24. **Tutorial 26** - after Tutorial 22, whose simulation it continues.
 
 Tutorial 00 (Lung Demo): Predict Lung Motion From a Single Chest CT
 ====================================================================
@@ -2605,6 +2612,86 @@ Outputs
 
 Adapt to your data
    Point ``usd_file`` at any time-sampled USD the exporters wrote.
+
+
+Tutorial 26: A Sphere Inserted Into the Running Blood Flow of the Tutorial 13 Aorta
+===================================================================================
+
+Script
+   ``tutorials/tutorial_26_insert_device_aorta_flow_lb_chest_3d_ct.py``
+
+Workflow
+   :class:`~monai_physio.aorta.AortaProcessFlowLiveLB` continues a saved flow and
+   advances it by as many time steps as the caller asks for;
+   :class:`~monai_physio.WarpFlowDeviceLB` puts a closed triangle surface into
+   it, and :class:`~monai_physio.view.process_flow_tracers.ProcessFlowTracers`
+   moves the particles that show it.
+
+Dataset
+   Tutorial 22's ``aorta_flow.usd``.
+
+Requirements
+   ``monai-physio[aorta,view]`` and a CUDA GPU. About 25 minutes, almost all
+   of them for the comparison.
+
+What it does
+   Opens the flow of Tutorial 22 with its inflow, calibrated outlets and 1 mm
+   lattice and simulates five beats from rest. It then inserts a rigid 10 mm
+   sphere in the descending aorta, whose lumen is about 20 mm wide, moves it
+   30 mm along the vessel and removes it while the blood flows, and records
+   particles as a movie. The view is slow motion, not real time.
+
+   The solver is the one of Tutorial 22, not a faster approximation, so the flow
+   with an inserted sphere can be compared with a full simulation whose vessel
+   wall contains the sphere from the start. The wake differs from beat to beat and
+   between two runs of the same kind, so the script compares means of several runs.
+   The error is relative to the change that the sphere makes: ignoring the sphere
+   would score 1.
+
+   In a reference run, means of 72 beats of each kind differed by 0.11 and 0.12 at
+   the two positions (limit 0.15). The scatter of the beats alone would give 0.08, so
+   a small real difference is not excluded. The force on the sphere differed by about
+   1%; its peak was 13.5 to 13.6 mN in all of them. An RTX PRO 6000 Max-Q computed
+   12.8 ms of flow with 30,000 particles in 33 ms, without the drawing: about 0.4 of
+   real time.
+
+   .. warning::
+
+      The comparison is about the mean flow around a sphere at rest, from eight
+      beats after its insertion. It does not cover the first beats, or a moving
+      sphere, whose surface does not push the blood. Nor does it show that the flow
+      is accurate: a 1 mm lattice does not resolve the wake of a 10 mm sphere. In one
+      run of each, the mean flow around the sphere differed from that on a 0.25 mm
+      lattice almost as much as a flow without the sphere does (0.91 of it). The
+      peak force on the sphere was 13.8 against 6.8 mN, and the peak pressure loss
+      that it causes 87 against 26 Pa.
+      The view shows roughly how the flow is diverted beside the sphere. More than one
+      diameter behind it, the pattern is not that of a finer lattice. It is for
+      research and education, not for choosing or placing a device.
+
+Run
+   .. code-block:: bash
+
+      python tutorials/tutorial_26_insert_device_aorta_flow_lb_chest_3d_ct.py
+
+   Set ``show_window = True`` in the script to drag the sphere in a window before
+   the comparison. The sphere follows the wire frame that you drag at a limited
+   speed, and stays where it is when the frame is too close to the wall or to an
+   opening of the vessel. ``monai-physio-view aorta_flow.usd --live`` offers more
+   without the script: a panel to pause the flow, hold its phase and resize the
+   sphere, and streamlines or arrows instead of particles (:doc:`viewing_usd`).
+
+Outputs
+   Under ``tutorials/output/tutorial_26_insert_device_aorta_flow_lb_chest_3d_ct/``:
+   ``comparison.json``, ``device_speed.png``, ``device_drag.png``,
+   ``live_device.png`` and ``live_device.mp4``.
+
+Adapt to your data
+   Point ``flow_usd`` at the ``aorta_flow.usd`` of Tutorial 22 for your data.
+   ``device_diameter_mm`` and ``device_arc_lengths_mm``, the
+   distances from the root along the centerline, are in
+   ``tutorials/parameters_chest_3d_ct.py``. Replace ``sphere`` to insert another
+   closed surface, given as points in mm about its center and outward triangles.
 
 
 Where to Go Next

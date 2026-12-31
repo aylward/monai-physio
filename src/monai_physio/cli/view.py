@@ -9,7 +9,9 @@ Slices of the 3D and 4D medical images of the file are shown among them. The
 file says how it is first shown, and the options below take precedence.
 The file is only read. The default OpenGL renderer needs
 ``pip install monai-physio[view]``; ``--rtx`` uses the ray-traced renderer,
-which needs ``monai-physio[view-rtx]``. Run as a separate process, for
+which needs ``monai-physio[view-rtx]``. ``--live`` goes on simulating the blood
+flow of the file while it is shown, with a sphere to put into it; it needs
+``monai-physio[aorta]`` too. Run as a separate process, for
 example from Slicer, so a viewer failure cannot affect the caller.
 """
 
@@ -26,12 +28,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
+    from monai_physio.aorta import AortaProcessFlowLiveLB
     from monai_physio.view.process_usd_source import ProcessUSDSource
     from monai_physio.view.visualize_base import VisualizeBase
 
 #: Longest time [s] that ``--prepare`` may take, without and with ``--rtx``. On a fast
 #: computer, compiling takes seconds without it and some minutes with it.
 PREPARE_LIMIT_S, PREPARE_RTX_LIMIT_S = 300.0, 1800.0
+#: Lattice spacing of a ``--live`` flow, and radius of its sphere at first [mm].
+LIVE_SPACING_MM, LIVE_RADIUS_MM = 1.0, 5.0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -94,6 +99,14 @@ def build_parser() -> argparse.ArgumentParser:
         "displacement as arrows)",
     )
     parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Go on simulating the blood flow of the file while it is shown, in "
+        "slow motion, with a sphere to put into it and move; the file is that of a "
+        "rigid-wall 3D aorta simulation, such as Tutorial 22's aorta_flow.usd. An "
+        "illustration on a coarse lattice; OpenGL renderer only",
+    )
+    parser.add_argument(
         "--control",
         action="store_true",
         help="Obey the commands another program writes to standard input "
@@ -115,12 +128,51 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _layers(source: ProcessUSDSource, args: argparse.Namespace) -> list[VisualizeBase]:
+def _refused_with_live(args: argparse.Namespace) -> list[str]:
+    """The options given that a live flow has no use for."""
+    given = {
+        "--rtx": args.rtx,
+        "--time": args.time is not None,
+        "--no-loop": args.no_loop,
+        "--play": args.play,
+        "--color-by": args.color_by is not None,
+        "--control": args.control,
+        "--prepare": args.prepare,
+    }
+    return [option for option, chosen in given.items() if chosen]
+
+
+def _start_live(usd: Path) -> AortaProcessFlowLiveLB:
+    """Start the flow that continues that of a file, and choose its device."""
+    import numpy as np
+    import pyvista as pv
+    import warp as wp
+
+    from monai_physio.aorta import AortaProcessFlowLiveLB
+
+    if not wp.get_device().is_cuda:
+        raise ValueError("--live needs a CUDA GPU")
+    flow = AortaProcessFlowLiveLB()
+    flow.set_spacing_mm(LIVE_SPACING_MM)
+    try:
+        flow.open(str(usd))
+    except (TypeError, RuntimeError) as error:
+        raise ValueError(f"--live cannot continue {usd}: {error}") from error
+    sphere = pv.Icosphere(radius=LIVE_RADIUS_MM, nsub=3)
+    flow.set_device(np.asarray(sphere.points), np.asarray(sphere.regular_faces))
+    return flow
+
+
+def _layers(
+    source: ProcessUSDSource,
+    args: argparse.Namespace,
+    live: Optional[AortaProcessFlowLiveLB],
+) -> list[VisualizeBase]:
     """Open the file and apply the options that choose what is shown."""
     from monai_physio.view.visualize_flow_usd import VisualizeFlowUSD
     from monai_physio.view.visualize_usd import VisualizeUSD
 
-    layers = source.layers(loop=not args.no_loop)
+    layers = source.layers(loop=not args.no_loop, live=live)
     if args.color_by is not None:
         layer = layers[0]
         if not isinstance(layer, VisualizeUSD):
@@ -193,6 +245,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.usd is None and not args.control and not args.prepare:
         parser.error("a USD file is required unless --control or --prepare is given")
+    if args.live and _refused_with_live(args):
+        parser.error(
+            f"--live cannot be combined with {', '.join(_refused_with_live(args))}"
+        )
 
     from monai_physio.view.read_ahead import read_ahead
 
@@ -227,6 +283,7 @@ def main() -> int:
 def _view(args: argparse.Namespace) -> int:
     """Open the viewer, or save one screenshot with ``--screenshot``."""
     screenshot: Optional[Path] = args.screenshot
+    live: Optional[AortaProcessFlowLiveLB] = None
     try:
         from monai_physio.view.process_usd_source import ProcessUSDSource
         from monai_physio.view.viewer_newton import ViewerNewton
@@ -234,8 +291,10 @@ def _view(args: argparse.Namespace) -> int:
         from monai_physio.view.visualize_flow_usd import VisualizeFlowUSD
 
         source = None if args.usd is None else ProcessUSDSource(args.usd)
+        if args.live:
+            live = _start_live(args.usd)
         viewer = ViewerNewton(
-            [VisualizeArrays()] if source is None else _layers(source, args),
+            [VisualizeArrays()] if source is None else _layers(source, args, live),
             renderer="rtx" if args.rtx else "gl",
             headless=screenshot is not None,
             loop=not args.no_loop,
@@ -249,7 +308,9 @@ def _view(args: argparse.Namespace) -> int:
                 io.FileIO(sys.stdin.fileno(), closefd=False)
             )
         try:
-            if source is not None:
+            if live is not None:
+                viewer.pick_camera("vessel")
+            elif source is not None:
                 viewer.show_first_view(source.first_view)
             if args.camera is not None:
                 viewer.pick_camera(args.camera)
@@ -270,7 +331,14 @@ def _view(args: argparse.Namespace) -> int:
                     isinstance(layer, VisualizeFlowUSD) and layer.mode == "particles"
                     for layer in viewer.layers
                 )
-                viewer.run(frames=200 if particles else 2)
+                frames = 200 if particles else 2
+                if live is not None and viewer.live is not None:
+                    # From late filling to about the peak of the inflow, in steps that
+                    # do not depend on the speed of the GPU.
+                    half = live.steps_per_beat / 2
+                    viewer.live.steps_per_frame = max(1, round(half / 100))
+                    frames = round(half / viewer.live.steps_per_frame)
+                viewer.run(frames=frames)
                 viewer.screenshot(screenshot)
             else:
                 viewer.run()
@@ -279,6 +347,9 @@ def _view(args: argparse.Namespace) -> int:
     except (ImportError, FileNotFoundError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
+    finally:
+        if live is not None:
+            live.close()
     return 0
 
 

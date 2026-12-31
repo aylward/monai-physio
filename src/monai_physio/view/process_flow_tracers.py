@@ -5,10 +5,10 @@ grid, with a mask of the lumen, and traces it with Warp kernels: streamlines
 from seed points, arrows, and persistent particles that move a step each call
 and re-enter at the seeds when they leave the lumen, optionally with a trail
 of their past positions. The grid is given, or filled on the GPU from the
-vertex velocity of linear tetrahedra or from a grid that lies in any direction.
-Positions and colors stay Warp arrays,
-so a viewer draws them without a copy to the CPU. The kernels stay at module
-scope, where Warp builds them.
+vertex velocity of linear tetrahedra, from a grid that lies in any direction or
+from the nodes of a running lattice-Boltzmann flow. Positions and colors stay
+Warp arrays, so a viewer draws them without a copy to the CPU. The kernels stay
+at module scope, where Warp builds them.
 """
 
 from __future__ import annotations
@@ -139,6 +139,23 @@ def _rasterize_kernel(
                     mask[i, j, k] = 1.0
 
 
+@wp.kernel
+def _lattice_kernel(
+    nodes: wp.array(dtype=wp.vec3i),  # type: ignore[valid-type]
+    fluid: wp.array(dtype=wp.int32),  # type: ignore[valid-type]
+    values: wp.array(dtype=wp.vec3),  # type: ignore[valid-type]
+    unit: wp.float32,
+    velocity: wp.array3d(dtype=wp.vec3),  # type: ignore[valid-type]
+    mask: wp.array3d(dtype=wp.float32),  # type: ignore[valid-type]
+) -> None:
+    """Write a lattice node to its grid point; solid nodes are outside the lumen."""
+    index = wp.tid()
+    node = nodes[index]
+    inside = float(fluid[index])
+    velocity[node[0], node[1], node[2]] = inside * unit * values[index]
+    mask[node[0], node[1], node[2]] = inside
+
+
 @wp.func
 def _index_at(point: wp.vec3, to_index: wp.mat44) -> wp.vec3:
     return wp.transform_point(to_index, point)  # type: ignore[return-value]
@@ -219,6 +236,24 @@ def _moved(
     return p + dt * _velocity_at(half, origin, inverse_spacing, velocity)  # type: ignore[no-any-return]
 
 
+@wp.func
+def _reentry(
+    state: wp.uint32,
+    seeds: wp.array(dtype=wp.vec3),  # type: ignore[valid-type]
+    origin: wp.vec3,
+    inverse_spacing: wp.float32,
+    mask: wp.array3d(dtype=wp.float32),  # type: ignore[valid-type]
+) -> wp.vec3:
+    """A random seed, one in the lumen unless none of several is: a device in a
+    running flow may cover some."""
+    seed = seeds[wp.randi(state, 0, seeds.shape[0])]
+    for _ in range(8):
+        if _in_lumen(seed, origin, inverse_spacing, mask):
+            break
+        seed = seeds[wp.randi(state, 0, seeds.shape[0])]
+    return seed  # type: ignore[no-any-return]
+
+
 @wp.kernel
 def _advect_kernel(
     velocity: wp.array3d(dtype=wp.vec3),  # type: ignore[valid-type]
@@ -237,7 +272,7 @@ def _advect_kernel(
     if _in_lumen(moved, origin, inverse_spacing, mask) and wp.randf(state) >= respawn:
         positions[index] = moved
     else:
-        positions[index] = seeds[wp.randi(state, 0, seeds.shape[0])]
+        positions[index] = _reentry(state, seeds, origin, inverse_spacing, mask)
 
 
 @wp.kernel
@@ -265,7 +300,7 @@ def _advect_trail_kernel(
         positions[index] = moved
         trail[index, head] = moved
     else:
-        seed = seeds[wp.randi(state, 0, seeds.shape[0])]
+        seed = _reentry(state, seeds, origin, inverse_spacing, mask)
         positions[index] = seed
         for slot in range(trail.shape[1]):
             trail[index, slot] = seed
@@ -498,6 +533,43 @@ class ProcessFlowTracers(MONAIPhysioBase):
                 self.velocity,
                 self.mask,
             ],
+            device=self.device,
+        )
+
+    def load_lattice(
+        self,
+        nodes: wp.array,
+        fluid: wp.array,
+        velocity: wp.array,
+        unit: float,
+        dimensions: tuple[int, int, int],
+    ) -> None:
+        """Copy the current velocity of a sparse lattice, without leaving the GPU.
+
+        The grid is the lattice's: its origin and spacing are those given at
+        construction. Every call must name the same nodes, because grid points
+        without a node are written only when the grid is allocated, as outside
+        the lumen.
+
+        Args:
+            nodes: Grid indices of the lattice nodes, a Warp ``vec3i`` array.
+            fluid: One at fluid nodes and zero at solid ones, such as those in a
+                device, a Warp ``int32`` array.
+            velocity: Velocity at the nodes in lattice units, a Warp ``vec3`` array.
+            unit: Speed [m/s] of one lattice unit.
+            dimensions: Number of grid points along x, y and z, each >= 2.
+        """
+        if len(dimensions) != 3 or min(dimensions) < 2:
+            raise ValueError("dimensions must be three counts, each >= 2")
+        if self.velocity is None or (
+            self.velocity.shape != tuple(dimensions)  # type: ignore[attr-defined]
+        ):
+            self.velocity = wp.zeros(dimensions, dtype=wp.vec3, device=self.device)  # type: ignore[assignment]
+            self.mask = wp.zeros(dimensions, dtype=wp.float32, device=self.device)  # type: ignore[assignment]
+        wp.launch(
+            _lattice_kernel,
+            dim=len(nodes),
+            inputs=[nodes, fluid, velocity, float(unit), self.velocity, self.mask],
             device=self.device,
         )
 

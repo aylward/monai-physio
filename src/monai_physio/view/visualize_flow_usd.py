@@ -836,6 +836,41 @@ class VisualizeFlowUSD(VisualizeBase):
         else:
             self._draw_particles(target, name, width, seed_key, seeds)
 
+    def _prepare_particles(self, seed_key: tuple[object, ...], seeds: Any) -> None:
+        """Put the particles at seeds, once per choice of seeds and settings."""
+        key = (seed_key, self.particle_count, self.trail_length)
+        if self._particles[0] == key:
+            return
+        picks = np.random.default_rng(1).choice(seeds.shape[0], self.particle_count)
+        positions = self.tracers.seeds(seeds.numpy()[picks])
+        trail = (
+            self.tracers.trail(positions, self.trail_length)
+            if self.trail_length >= 2
+            else None
+        )
+        self._particles = (key, positions, trail)
+        self._head = 0
+
+    def _step_particles(self, seeds: Any) -> None:
+        """Move the particles for a drawn frame."""
+        self._move_particles(seeds, self.particle_step_s)
+
+    def _move_particles(self, seeds: Any, step_s: float) -> None:
+        """Move the particles, and the heads of their trails, by a time [s]."""
+        _, positions, trail = self._particles
+        if trail is not None:
+            self._head = (self._head + 1) % self.trail_length
+        self.tracers.advect(
+            positions,
+            seeds,
+            step_s,
+            self._advections,
+            respawn=1.0 / self.particle_life,
+            trail=trail,
+            head=self._head,
+        )
+        self._advections += 1
+
     def _draw_particles(
         self,
         target: DrawTarget,
@@ -846,30 +881,9 @@ class VisualizeFlowUSD(VisualizeBase):
     ) -> None:
         """Move the particles a step and send them, with their trails."""
         tracers, limits, lookup = self.tracers, self.speed_limits(), self._colors()
-        key = (seed_key, self.particle_count, self.trail_length)
-        if self._particles[0] != key:
-            picks = np.random.default_rng(1).choice(seeds.shape[0], self.particle_count)
-            positions = tracers.seeds(seeds.numpy()[picks])
-            trail = (
-                tracers.trail(positions, self.trail_length)
-                if self.trail_length >= 2
-                else None
-            )
-            self._particles = (key, positions, trail)
-            self._head = 0
+        self._prepare_particles(seed_key, seeds)
+        self._step_particles(seeds)
         _, positions, trail = self._particles
-        if trail is not None:
-            self._head = (self._head + 1) % self.trail_length
-        tracers.advect(
-            positions,
-            seeds,
-            self.particle_step_s,
-            self._advections,
-            respawn=1.0 / self.particle_life,
-            trail=trail,
-            head=self._head,
-        )
-        self._advections += 1
         target.log_points(
             f"{name}/particles",
             positions,

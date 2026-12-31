@@ -60,6 +60,7 @@ Typical usage::
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar, Optional, cast
 
@@ -91,6 +92,7 @@ class AortaWorkflowSimulateFlow3DNS(AortaWorkflowSimulateFlow3DBase):
         "frame_interval_s",
         "element_size_mm",
         "precision",
+        "time_order",
     )
     #: Backflow stabilization coefficient of the outlets.
     BACKFLOW_BETA = 1.0
@@ -109,6 +111,34 @@ class AortaWorkflowSimulateFlow3DNS(AortaWorkflowSimulateFlow3DBase):
         "gmres_iterations": ("iterations", np.int64),
         "residual": ("residual", np.float64),
     }
+
+    def __init__(
+        self,
+        flow_parameters: Optional[AortaFlowParameters] = None,
+        log_level: int | str = logging.INFO,
+    ) -> None:
+        """Initialize the workflow; see :class:`AortaWorkflowSimulateFlowBase`."""
+        super().__init__(flow_parameters=flow_parameters, log_level=log_level)
+        self.time_order = 1
+
+    def set_time_order(self, time_order: int) -> None:
+        """Choose the time scheme of the blood.
+
+        The first-order scheme damps moving eddies as if the blood were more
+        viscous, the more the longer the time step. The second-order scheme
+        damps them far less, but a step takes up to about twice as long. It needs
+        a shorter step than the default: where the blood crosses several elements
+        in a step, it can overshoot (:meth:`set_dt_s`).
+
+        Args:
+            time_order: 1 (default) for backward Euler, 2 for BDF2.
+
+        Raises:
+            ValueError: If it is neither.
+        """
+        if time_order not in (1, 2):
+            raise ValueError(f"time_order must be 1 or 2, got {time_order}")
+        self.time_order = time_order
 
     # ─────────────────────────── Main workflow ─────────────────────────────
 
@@ -190,6 +220,7 @@ class AortaWorkflowSimulateFlow3DNS(AortaWorkflowSimulateFlow3DBase):
         calibrate_outlets = self.calibrate_outlets
         element_size_mm = self.element_size_mm
         precision = self.precision
+        time_order = self.time_order
         frame_interval_s = self.frame_interval_s
         return self._simulate(
             labelmap_image,
@@ -203,7 +234,7 @@ class AortaWorkflowSimulateFlow3DNS(AortaWorkflowSimulateFlow3DBase):
             frame_interval_s=frame_interval_s,
             calibrate_outlets=calibrate_outlets,
             domain_options={"mesh": mesh, "element_size_mm": element_size_mm},
-            solver_options={"precision": precision},
+            solver_options={"precision": precision, "time_order": time_order},
         )
 
     # ─────────────────────────── Model hooks ───────────────────────────────
@@ -274,6 +305,7 @@ class AortaWorkflowSimulateFlow3DNS(AortaWorkflowSimulateFlow3DBase):
         flow_parameters: AortaFlowParameters,
         dt_s: float,
         precision: str,
+        time_order: int = 1,
     ) -> WarpFlowNS:
         """Return the blood solver on the lumen mesh with the outlets' Windkessels."""
         windkessels = self.flow_tools.windkessels(flow_parameters, outlets)
@@ -290,6 +322,7 @@ class AortaWorkflowSimulateFlow3DNS(AortaWorkflowSimulateFlow3DBase):
             backflow=self.BACKFLOW_BETA,
             blunt_fraction=self.INLET_BLUNT_FRACTION,
             precision=precision,
+            time_order=time_order,
         )
 
     def _build_stepper(
@@ -305,7 +338,7 @@ class AortaWorkflowSimulateFlow3DNS(AortaWorkflowSimulateFlow3DBase):
     ) -> tuple[Any, AortaFlowParameters, dict[str, Any]]:
         """Return the blood solver, the flow parameters simulated and no extras.
 
-        *options* holds the solver ``precision``.
+        *options* holds the solver ``precision`` and ``time_order``.
         """
         flow_parameters = self._calibrate(*inflow, dt_s, calibrate_outlets)
         solver = self._navier_stokes(
@@ -315,6 +348,7 @@ class AortaWorkflowSimulateFlow3DNS(AortaWorkflowSimulateFlow3DBase):
             flow_parameters,
             dt_s,
             options["precision"],
+            options["time_order"],
         )
         return solver, flow_parameters, {}
 
@@ -351,10 +385,12 @@ class AortaWorkflowSimulateFlow3DNS(AortaWorkflowSimulateFlow3DBase):
         domain_options: Mapping[str, Any],
         solver_options: Mapping[str, Any],
     ) -> dict[str, Any]:
-        """Return the precision, GMRES tolerance and mesh element size."""
+        """Return the precision, time order, GMRES tolerance and element size."""
+        solver = cast(WarpFlowNS, fluid)
         return {
             "precision": solver_options["precision"],
-            "gmres_tolerance": cast(WarpFlowNS, fluid).tolerance,
+            "time_order": solver.time_order,
+            "gmres_tolerance": solver.tolerance,
             "element_size_mm": domain_options["element_size_mm"],
         }
 

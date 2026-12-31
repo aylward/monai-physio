@@ -226,27 +226,38 @@ Each subdirectory represents a different experimental domain:
 - `Heart-VTKSeries_To_USD/` - Direct VTK time series to USD conversion for cardiac data
 - `Heart-Create_Statistical_Model/` - PCA statistical shape model creation from population meshes using SlicerSALT
 - `Heart-Statistical_Model_To_Patient/` - Advanced model-to-patient registration with ICP, mask-based, and PCA methods
+- `Heart-3DCT_to_CSV/` - Per-point cardiac displacements of the held-out Duke case, predicted by the trained MeshGraphNet and written as a CSV table
+- `Heart-GatedCT-OptimizedLongitudinalRegistration/` - ANTs, Greedy and ICON registration of the Duke gated CT cohort, with uniGradICON finetuning and evaluation by landmark error on held-out patients
+- `Heart-Simpleware_Segmentation/` - Heart segmentation with the ASCardio module of Synopsys Simpleware Medical (license required)
 
 ### Pulmonary Imaging
 - `Lung-GatedCT_To_USD/` - Respiratory motion analysis using DirLab 4D-CT benchmark data
+- `Lung-GatedCT_To_USD_NV/` - The `Lung-GatedCT_To_USD` pipeline with NV-Segment-CTMR segmentation instead of TotalSegmentator
 - `Lung-VesselsAirways/` - Specialized vessel and airway segmentation with deep learning models
+
+### Combined Cardiac and Respiratory Motion
+- `Heart_and_Lungs_Motion/` - Cardiac motion from the trained MeshGraphNet composed with registered breathing motion, as an animated USD
 
 ### Advanced Visualization
 - `Colormap-VTK_To_USD/` - Time-varying colormap rendering for scalar field visualization in Omniverse
+- `Convert_VTK_To_USD/` - VTK to USD conversion of heart surfaces and of the CHOP Alterra and TPV25 valve simulations
 - `DisplacementField_To_USD/` - Convert registration displacement fields to USD for PhysicsNeMo visualization
 
 ### Blood Flow
-- `BloodFlow-1D-Rigid-Warp/` - 1D pressure and mean velocity in the rigid Tutorial 13 aorta; `aorta_lumen.py` prepares the lumen shared with the 3D rigid experiment, and `prepare.py` writes the left-ventricle inflow `waveform.npz` used by all three
+- `BloodFlow-1D-Rigid-Warp/` - 1D pressure and mean velocity in the rigid Tutorial 13 aorta; `aorta_lumen.py` prepares the lumen shared with the 3D rigid experiment, and `prepare.py` writes the left-ventricle inflow `waveform.npz` used by the first three
 - `BloodFlow-3D-Rigid-Warp/` - 3D Navier-Stokes flow in the same rigid lumen with Windkessel outlets
 - `BloodFlow-3D-FSI-Simpleware-Warp/` - Two-way fluid-structure interaction with a compliant aortic wall
 - `BloodFlow-3D-NS-LB-Refinement/` - Refinement study of the rigid NS and lattice-Boltzmann solvers on the Tutorial 24 aorta: run time and GPU memory to reach a target error against an extrapolated NS reference
+- `BloodFlow-3D-LB-Device/` - A rigid sphere inserted into, moved in and removed from the running lattice-Boltzmann flow of the Tutorial 22 aorta: speed, stability, agreement with full simulations, how far a 1 mm lattice is from resolving the wake, and a check with a Navier-Stokes solver, and finer boxes around the sphere
 
-Each has `prepare.py`, `run.py`, `view.py`, a README with results and a
-`test_*.py` that checks its outputs (`--run-gpu` for the GPU checks). Run
-the 1D `prepare.py` first.
+Each has `run.py` and a README with results. All but `BloodFlow-3D-LB-Device`
+have a `test_*.py` that checks the outputs (`--run-gpu` for the GPU checks).
+The first three also have `prepare.py` and `view.py`; run the 1D `prepare.py`
+first.
 
 ### Data Processing
 - `Reconstruct4DCT/` - 4D CT reconstruction from sparse temporal samples using deformable registration
+- `Registration-Fireants_vs_Greedy/` - Speed and accuracy of FireANTs against Greedy registration on the heart and lung data of Tutorial 3
 
 ## Important Notes
 

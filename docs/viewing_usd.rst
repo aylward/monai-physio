@@ -530,6 +530,98 @@ there with a mask of the organ.
 ``monai-physio-convert-vtk-to-usd`` writes the velocity and displacement arrays of VTK
 images and tetrahedral meshes as such fields (:doc:`cli_scripts/vtk_to_usd`).
 
+Live blood flow with a device
+-----------------------------
+
+With ``--live`` the viewer does not play the blood flow of a file: it goes on
+simulating it, and lets you put a rigid sphere into it and move the sphere while
+the blood flows::
+
+    monai-physio-view aorta_flow.usd --live
+
+This needs ``pip install "monai-physio[aorta,view]"``, a CUDA GPU and the file of a
+rigid-wall 3D aorta simulation (Tutorial 20 or 22), which gives the vessel, the inflow,
+the blood and the outlets. Those of a Navier-Stokes simulation (Tutorial 20) are
+calibrated again, because the lattice stores blood too. The file is only read. The flow
+is simulated by :class:`~monai_physio.aorta.AortaProcessFlowLiveLB` on a lattice of 1
+mm, whatever the file was simulated with, and drawn by
+:class:`~monai_physio.view.VisualizeFlowLive`. Before the window opens, five heart beats
+are simulated from rest.
+
+On an RTX PRO 6000 Max-Q with nothing else to do, the window opened after about half
+a minute for the aorta of Tutorial 22. It drew 33 to 34 frames per second with 20 000
+particles, and the blood flowed at about a quarter of its real speed, or a seventh
+while the device was dragged. A drag moved the device in the picture after about
+0.07 s. This took about 1 GB of GPU memory. With a slower or a busy GPU the blood
+flows more slowly. The frames become fewer once a single time step and everything else,
+mostly the drawing (about 11 ms here, 17 ms while dragging), together take longer than
+about 31 ms.
+
+.. warning::
+
+   This is an illustration, for research and education, not for choosing or placing a
+   device. It shows only roughly how the flow is diverted beside the device: from 5 mm
+   upstream to 5 mm downstream of its center, the change that it makes differed by 0.59
+   of itself from that on a 0.25 mm lattice, and by 0.71 over the next 10 mm. More than
+   one diameter behind it, the pattern is not that of a finer lattice, so do not read
+   anything from it there. This was measured for a 10 mm sphere at rest that was in the
+   flow from the start. A smaller sphere is resolved worse, and the flow just after the
+   device is inserted, moved or resized was not checked. The viewer shows neither the
+   force on the device nor the pressure loss that it causes, because on a 1 mm lattice
+   the peak force on that sphere was about twice, and the peak pressure loss more than
+   three times, that on a 0.25 mm lattice. ``experiments/BloodFlow-3D-LB-Device`` has
+   the measurements.
+
+The *Live flow* section, at the top of the panel, takes the place of *Time*:
+
+- *Blood flow*: *pause* or *run*; *reset*, which returns to the flow at the start,
+  without the device; *hold phase*, which keeps the heart beat at its present moment, so
+  that the flow settles to one inflow; the phase of the beat, counted from late filling,
+  and the inflow; and how fast the blood flows compared with real time;
+- *Device*: *insert* or *remove*; *look at it*, which moves the camera to the device;
+  and its *radius*, from 2 to 10 mm;
+- *What this shows*: the warning above in brief.
+
+Drag the handle at the device, along an axis or in a plane, to move it. The device
+follows at a limited speed, half a millimetre per millisecond of flow, and only while
+the flow runs. If the handle is more than a diameter ahead of it, it shrinks and grows
+again at the handle instead. It must stay at least 2 mm from the wall and 5 mm from the
+openings of the vessel, and be no wider than 70% of the vessel. Where that is not so, it
+stays at its last allowed position, turns magenta and the view says why; the handle
+returns to it when you let go. After a radius that does not fit, the color and the
+reason stay until the next change that does. The surface of a moving device does not
+push the blood, because the speed of a hand has no meaning in slow motion.
+
+The flow is drawn as described above, with 20 000 particles at first. The colors still
+cover the speeds of the flow in the file, so around peak inflow much of the blood beside
+the device has the top color; raise *max speed* to tell its speeds apart. The particles
+take every time step of the flow, so there is no *step* to choose, and they do
+experience the change of the flow over the heart beat. The surfaces keep their USD
+color, since the values in the file are not those of the running flow, and images are
+hidden until you show them. Motion fields and other velocities of the file are left
+out. The file is not shown again when it is rewritten.
+
+``--live`` works with the OpenGL renderer only, and cannot be combined with ``--time``,
+``--play``, ``--no-loop``, ``--color-by`` or ``--control``. With ``--screenshot`` it
+saves the flow half a heart beat after the start, near peak inflow, without a device.
+Another program starts it with ``launch(usd_path, live=True)``.
+
+In Python, any closed surface can be the device, given by points in millimetres about
+its center and outward triangles::
+
+    from monai_physio.aorta import AortaProcessFlowLiveLB
+    from monai_physio.view import VisualizeFlowLive
+    from monai_physio.view.viewer_newton import ViewerNewton
+    from monai_physio.view.visualize_usd import VisualizeUSD
+
+    flow = AortaProcessFlowLiveLB()
+    flow.set_spacing_mm(1.0)
+    flow.open("aorta_flow.usd")
+    flow.set_device(points_mm, triangles)
+    vessel = VisualizeUSD("aorta_flow.usd")
+    vessel.drop_values()  # Those of the file are not those of the running flow.
+    ViewerNewton([vessel, VisualizeFlowLive("aorta_flow.usd", flow)]).run()
+
 Showing a medical image
 -----------------------
 

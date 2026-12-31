@@ -1,8 +1,11 @@
 """Incompressible Navier-Stokes (NS) flow on tetrahedral meshes with Warp FEM.
 
 Velocity is quadratic and pressure linear (Taylor-Hood P2/P1). Each time step
-uses backward Euler, the symmetric viscous stress and a single-step
-semi-Lagrangian backtrace of the previous velocity. Walls and the inlet are
+uses the symmetric viscous stress and, by default, backward Euler with a
+single-step semi-Lagrangian backtrace of the previous velocity. That first-order
+scheme damps moving eddies as extra viscosity would. A second-order one
+(``time_order=2``: BDF2, with midpoint backtraces of the two previous velocities)
+damps them far less at the same step. Walls and the inlet are
 Dirichlet boundaries; :meth:`ProcessFlowBoundaries.inlet_flow` builds a smooth
 periodic inlet flow from interval fluxes. Every outlet carries a
 three-element Windkessel (RCR) traction, coupled implicitly, plus backflow
@@ -48,7 +51,10 @@ from .warp_flow_base import WarpFlowBase
 def velocity_form(  # type: ignore[no-untyped-def]
     s: fem.Sample, u: fem.Field, v: fem.Field, dt: wp.float64, nu: wp.float64
 ):
-    """Backward-Euler mass and symmetric viscous stress."""
+    """Mass over *dt* and symmetric viscous stress.
+
+    *dt* is the time step for backward Euler and two thirds of it for BDF2.
+    """
     value = u(s)  # type: ignore[operator]
     mass = wp.dot(value, v(s)) / value.dtype(dt)  # type: ignore[operator]
     return mass + value.dtype(nu + nu) * wp.ddot(fem.D(u, s), fem.D(v, s))
@@ -77,6 +83,38 @@ def transported_form(  # type: ignore[no-untyped-def]
     position = domain(s) - step * velocity  # type: ignore[operator]
     departure = fem.lookup(domain, position, s)
     return wp.dot(u(departure), v(s)) / step  # type: ignore[operator]
+
+
+@fem.integrand
+def transported_bdf2_form(  # type: ignore[no-untyped-def]
+    s: fem.Sample,
+    domain: fem.Domain,
+    u: fem.Field,
+    previous: fem.Field,
+    v: fem.Field,
+    dt: wp.float64,
+):
+    """BDF2 history ``(4 u_n(x1) - u_{n-1}(x2)) / (2 dt)`` on a fixed mesh.
+
+    ``x1`` and ``x2`` are where the fluid was one and two steps before the new
+    time. Both paths take the velocity at their middle in space and time, which
+    ``u_n`` and ``u_{n-1}`` give half a step ahead by extrapolation.
+    """
+    now = u(s)  # type: ignore[operator]
+    step, half = now.dtype(dt), now.dtype(0.5)
+    ahead = now + half * (now - previous(s))  # type: ignore[operator]
+    middle = fem.lookup(domain, domain(s) - half * step * ahead, s)  # type: ignore[operator]
+    there = u(middle)  # type: ignore[operator]
+    ahead = there + half * (there - previous(middle))  # type: ignore[operator]
+    one = fem.lookup(domain, domain(s) - step * ahead, s)  # type: ignore[operator]
+    middle = fem.lookup(domain, domain(s) - step * now, s)  # type: ignore[operator]
+    two = fem.lookup(
+        domain,
+        domain(s) - (step + step) * u(middle),  # type: ignore[operator]
+        s,
+    )
+    history = u(one) + u(one) - half * previous(two)  # type: ignore[operator]
+    return wp.dot(history, v(s)) / step  # type: ignore[operator]
 
 
 @fem.integrand
@@ -204,7 +242,7 @@ class WarpFlowNS(WarpFlowBase):
     :meth:`step` through ``wall_velocity``, then read the fluid load on the
     wall with :meth:`wall_force`. :meth:`move` reassembles the operators;
     :meth:`update_preconditioner` refactors the Schur block if GMRES
-    iterations grow.
+    iterations grow. Moving walls need the first-order time scheme.
     """
 
     # Internal length (m) and speed (m/s) units.
@@ -239,6 +277,7 @@ class WarpFlowNS(WarpFlowBase):
         tolerance: Optional[float] = None,
         max_iterations: int = 500,
         precision: str = "float32",
+        time_order: int = 1,
     ) -> None:
         """Build spaces, boundary data and operators, and factor the Schur block.
 
@@ -261,6 +300,10 @@ class WarpFlowNS(WarpFlowBase):
             max_iterations: GMRES iteration limit.
             precision: "float32" or "float64" for the FEM operators, the
                 linear solve and the cuDSS factorization.
+            time_order: 1 for backward Euler, or 2 for BDF2, which needs a mesh
+                at rest and a step in which the fluid crosses about two elements
+                or fewer; it can overshoot in longer ones. The outlets advance
+                by backward Euler with either.
         """
         super().__init__(class_name=self.__class__.__name__)
         started = time.perf_counter()
@@ -270,6 +313,9 @@ class WarpFlowNS(WarpFlowBase):
             raise ValueError("Every port must be the inlet or an outlet")
         if precision not in self.PRECISIONS:
             raise ValueError(f"precision must be one of {sorted(self.PRECISIONS)}")
+        if time_order not in (1, 2):
+            raise ValueError(f"time_order must be 1 or 2, got {time_order}")
+        self.time_order = int(time_order)
         self.scalar, self.vector, self.block, default = self.PRECISIONS[precision]
         self.tolerance = float(default if tolerance is None else tolerance)
         self.dt, self.density = float(dt), float(density)
@@ -356,6 +402,8 @@ class WarpFlowNS(WarpFlowBase):
         self.side_trial = fem.make_trial(space=self.u_space, domain=boundary)
         self.u_field: Any = self.u_space.make_field()
         self.w_field: Any = self.u_space.make_field()
+        if self.time_order == 2:
+            self.previous_field: Any = self.u_space.make_field()
         self.pressure_dofs: Any = wp.zeros(self.p_space.node_count(), dtype=self.scalar)
         self.n_u, self.n_p = self.u_space.node_count(), self.p_space.node_count()
         self.rcr_matrix = self._rcr_matrix()
@@ -443,6 +491,8 @@ class WarpFlowNS(WarpFlowBase):
     def assemble(self) -> None:
         """Assemble mass, viscous, outlet and divergence operators."""
         dt = self.dt * self.SPEED / self.LENGTH
+        if self.time_order == 2:
+            dt *= 2 / 3
         nu = self.viscosity / self.density / (self.LENGTH * self.SPEED)
         for index, (trial, test) in enumerate(self.u_chunks):
             part = fem.integrate(
@@ -621,9 +671,14 @@ class WarpFlowNS(WarpFlowBase):
             )
             bsr_axpy(stabilization, self.a_full)
         self.a = self._constrained_velocity(self.a_full)
+        form, other = (
+            (transported_form, {"w": self.w_field})
+            if self.time_order == 1
+            else (transported_bdf2_form, {"previous": self.previous_field})
+        )
         rhs_u = fem.integrate(
-            transported_form,
-            fields={"u": self.u_field, "w": self.w_field, "v": self.u_test},
+            form,
+            fields={"u": self.u_field, **other, "v": self.u_test},
             values={"dt": wp.float64(self.dt * self.SPEED / self.LENGTH)},
             output_dtype=self.vector,
         )
@@ -672,6 +727,8 @@ class WarpFlowNS(WarpFlowBase):
                 residual,
             )
         velocity = self._velocity(x).numpy() + lifting.numpy()
+        if self.time_order == 2:
+            wp.copy(dest=self.previous_field.dof_values, src=self.u_field.dof_values)
         self.u_field.dof_values.assign(velocity)
         wp.copy(dest=self.pressure_dofs, src=self._pressure(x))
         physical = velocity[self.u_index] * self.SPEED
@@ -690,6 +747,66 @@ class WarpFlowNS(WarpFlowBase):
             "pressures_pa": pressures,
         }
 
+    def reset(
+        self,
+        velocity: np.ndarray,
+        pressure: Optional[np.ndarray] = None,
+        previous_velocity: Optional[np.ndarray] = None,
+    ) -> None:
+        """Set the flow that the next step starts from.
+
+        The outlets keep their pressures; set those on :attr:`outlets`. A
+        velocity that is not free of divergence becomes so in the next step,
+        and :meth:`wall_force` holds again after it.
+
+        Args:
+            velocity: Velocity in m/s at the canonical P2 nodes, ``dof_points``.
+            pressure: Pressure in Pa at the vertices, from which the next linear
+                solve starts; zero without it.
+            previous_velocity: Velocity one time step before, which only the
+                second-order scheme uses. Without it that scheme starts as if
+                the flow had not changed during that step.
+        """
+        before = velocity if previous_velocity is None else previous_velocity
+        self.u_field.dof_values.assign(self._to_fem(velocity) / self.SPEED)
+        if self.time_order == 2:
+            self.previous_field.dof_values.assign(self._to_fem(before) / self.SPEED)
+        values = np.zeros(self.n_p)
+        if pressure is not None:
+            values[self.p_index] = pressure / (self.density * self.SPEED**2)
+        self.pressure_dofs.assign(values)
+
+    def _flow_arrays(self) -> dict[str, Any]:
+        """Return the arrays that hold the flow between two steps."""
+        arrays = {
+            "velocity": self.u_field.dof_values,
+            "pressure": self.pressure_dofs,
+        }
+        if self.time_order == 2:
+            arrays["previous_velocity"] = self.previous_field.dof_values
+        return arrays
+
+    def state(self) -> dict[str, Any]:
+        """Return a copy of the flow state that :meth:`restore` resets to.
+
+        It holds the velocity, the pressure and the outlet pressures, not the
+        position or velocity of a moved mesh.
+        """
+        return {
+            **{name: wp.clone(array) for name, array in self._flow_arrays().items()},
+            "outlets": {r: model.pressure for r, model in self.outlets.items()},
+        }
+
+    def restore(self, state: dict[str, Any]) -> None:
+        """Reset the flow to a :meth:`state` of this solver.
+
+        :meth:`wall_force` holds again after the next step.
+        """
+        for name, array in self._flow_arrays().items():
+            wp.copy(dest=array, src=state[name])
+        for region, pressure in state["outlets"].items():
+            self.outlets[region].pressure = pressure
+
     def velocity(self) -> np.ndarray:
         """Return the current velocity in m/s at the canonical P2 nodes."""
         velocity = self.u_field.dof_values.numpy()[self.u_index]
@@ -706,7 +823,9 @@ class WarpFlowNS(WarpFlowBase):
 
         This is the consistent reaction of the last step's discrete momentum
         equation (pressure, viscous stress and inertia), in canonical order
-        and zero away from the wall.
+        and zero away from the wall. Wall nodes on the rim of the inlet also
+        carry the pressure on the inlet beside them: leave them out of a sum
+        over the whole wall.
         """
         reaction = wp.zeros(self.n_u, dtype=self.vector)
         bsr_mv(self.a_full, self.u_field.dof_values, reaction, alpha=1.0, beta=0.0)
@@ -725,7 +844,12 @@ class WarpFlowNS(WarpFlowBase):
             displacement: Vertex displacement from the input points in m.
             velocity: Vertex mesh velocity in m/s, used by the backtrace along
                 ``u - w``; edge nodes take the mean of their two vertices.
+
+        Raises:
+            RuntimeError: If the time scheme is second order.
         """
+        if self.time_order != 1:
+            raise RuntimeError("A moving mesh needs the first-order time scheme")
         moved = self.points + displacement
         self.geometry.positions.assign((moved - self.center) / self.LENGTH)
         mesh_velocity = np.concatenate([velocity, velocity[self.edges].mean(axis=1)])

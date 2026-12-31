@@ -121,6 +121,8 @@ class AortaProcessFlowUSD(MONAIPhysioBase):
     )
     #: Settings whose attribute has another name than the workflow's.
     RENAMED_SETTINGS: ClassVar[Mapping[str, str]] = {"beats": "cycles"}
+    #: Settings that older files lack, with the value that their runs had.
+    ADDED_SETTINGS: ClassVar[Mapping[str, Any]] = {"time_order": 1}
 
     def __init__(self, log_level: int | str = logging.INFO) -> None:
         """Initialize AortaProcessFlowUSD.
@@ -570,7 +572,8 @@ class AortaProcessFlowUSD(MONAIPhysioBase):
         workflow.flow_tools = _StoredOutlets(outlets, self.log_level)
         workflow.set_calibrate_outlets(False)
         for setting in workflow.SETTINGS:
-            value = simulation[self.RENAMED_SETTINGS.get(setting, setting)]
+            name = self.RENAMED_SETTINGS.get(setting, setting)
+            value = simulation.get(name, self.ADDED_SETTINGS.get(name))
             getattr(workflow, f"set_{setting}")(value)
         geometry = self._read_geometry(part)
         inputs: dict[str, Any] = {
@@ -616,6 +619,7 @@ class AortaProcessFlowUSD(MONAIPhysioBase):
         """Return what :meth:`load_run` needs and a file does not have."""
         workflow = self.WORKFLOWS[simulation["workflow"]]
         settings = {self.RENAMED_SETTINGS.get(n, n) for n in workflow.SETTINGS}
+        settings -= set(self.ADDED_SETTINGS)
         settings |= {
             "heart_rate_bpm",
             "systolic_pressure_mmhg",

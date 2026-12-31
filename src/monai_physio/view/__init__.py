@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from .record_usd import RecordUSD
     from .visualize_arrays import VisualizeArrays
     from .visualize_base import Camera, DrawTarget, VisualizeBase
+    from .visualize_flow_live import VisualizeFlowLive
     from .visualize_flow_usd import VisualizeFlowUSD
     from .visualize_image import VisualizeImage
     from .visualize_image_usd import VisualizeImageUSD
@@ -34,6 +35,7 @@ _MODULE_OF = {
     "RecordUSD": "record_usd",
     "VisualizeArrays": "visualize_arrays",
     "VisualizeBase": "visualize_base",
+    "VisualizeFlowLive": "visualize_flow_live",
     "VisualizeFlowUSD": "visualize_flow_usd",
     "VisualizeImage": "visualize_image",
     "VisualizeImageUSD": "visualize_image_usd",
@@ -46,6 +48,7 @@ __all__ = [
     "RecordUSD",
     "VisualizeArrays",
     "VisualizeBase",
+    "VisualizeFlowLive",
     "VisualizeFlowUSD",
     "VisualizeImage",
     "VisualizeImageUSD",
