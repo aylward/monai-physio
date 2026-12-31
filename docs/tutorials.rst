@@ -53,7 +53,7 @@ This table groups them by the question they help answer. See
      - 7, 12, 13
      - What can be estimated for one patient from one scan?
    * - Simulating tissue deformation and blood flow
-     - 18 to 24
+     - 18 to 24, 26
      - How do tissue and blood respond under physiological loading?
    * - Evaluating accuracy and physiological consistency
      - 11, 14, 15, 18, 24

@@ -248,6 +248,13 @@ def main() -> None:
     parser.add_argument("--inflow", type=float, default=1.0, help="factor, tube only")
     parser.add_argument("--tag", default="", help="end of the name")
     arguments = parser.parse_args()
+    tube_only = arguments.leak or arguments.box or arguments.inflow != 1.0
+    if arguments.case == "aorta" and tube_only:
+        parser.error("--leak, --box and --inflow are for the tube")
+    if arguments.case == "aorta" and (arguments.beats < 6 or arguments.beats % 3):
+        parser.error("the aorta needs a multiple of three beats, at least six")
+    if (arguments.box or arguments.inflow != 1.0) and not arguments.tag:
+        parser.error("--box and --inflow need a --tag, which their record is named by")
     name = f"refined_{arguments.spacing_mm:g}_{arguments.levels}"
     for key in ("smagorinsky", "fine_smagorinsky"):
         value = getattr(arguments, key)

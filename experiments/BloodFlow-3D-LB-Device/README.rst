@@ -285,9 +285,9 @@ with their standard error from the two periods of three beats. The differences a
 the last row, so the row for 0.25 mm above it shows the effect of the eddy viscosity on
 the same lattice, not the error of 0.25 mm. The pressure loss is the mean pressure on a
 disc 15 mm upstream of the sphere less that on a disc 30 mm downstream, less the same
-difference without the sphere; its peak is the largest value in the mean beat. The
-change that the sphere makes to the velocity is 55 mm/s over the beat and 78 mm/s in
-systole, where the flow has 148 and 280 mm/s.
+difference without the sphere; its peak is the largest value in the mean beat. The force
+is its part along the vessel. The change that the sphere makes to the velocity is 55
+mm/s over the beat and 78 mm/s in systole, where the flow has 148 and 280 mm/s.
 
 ===================  ===========  ===========  ==========  ======  =========  =======
 Spacing              Velocity,    Velocity,    Peak force  Force   Peak loss  No
@@ -497,7 +497,7 @@ the sphere and 40 on it, in three nested boxes:
 Quantity                               Found   Published      Limit
 =====================================  ======  =============  =====
 Drag coefficient, Reynolds number 100  1.101   1.06 - 1.10    -
-Length of the wake in diameters, 100   0.87    0.86 - 0.90    -
+Length of the wake in diameters, 100   0.87    0.86 - 0.88    -
 Drag coefficient, 300                  0.664   0.656 - 0.665  3%
 Vortices shed while the stream passes  0.135   0.134 - 0.137  5%
 one diameter, 300
@@ -507,16 +507,24 @@ Mean side force coefficient, 300       0.066   0.065 - 0.070  -
 * The published values are for an unbounded stream. A moving tube of ten diameters
   raises the drag at 100 by 0.9%, to 1.10.
 * The range of the drag at 300 is that of the finest published computations. Others, and
-  an experiment, give 0.62 - 0.68.
+  an experiment, give 0.62 - 0.68. For the drag at 100 one computation gives 1.13, and
+  for the side force others give 0.061 and 0.071.
 * The relaxation times are farther from 1/2 here than in blood, so this does not test
   the coupling at the aorta's settings.
-* An eddy that is carried through a box (``carried_eddy.py``) has a velocity error of
-  0.092 after 80 ms, against 0.105 without a box and 0.041 with the finer spacing
-  everywhere. Copying the coarse values into the box instead gives 0.131.
+* An eddy that is carried into a box in the middle of the tube (``carried_eddy.py``) has
+  a velocity error of 0.092 when its center reaches the far side (80 ms), against 0.105
+  without a box and 0.041 with the finer spacing everywhere. After it has left the box
+  (105 ms) the values are 0.143, 0.150 and 0.094. Copying the coarse values into the box
+  instead gives 0.131 and 0.184. A box over the whole width, as used below, gives 0.090
+  and 0.137.
 
 *Tube and aorta.* 0.5 mm with one box of 0.25 mm over the whole lumen, from 1.5
-diameters upstream of the sphere to 6.5 downstream, compared with 0.25 mm everywhere.
-The box has no eddy viscosity, nor has the reference.
+diameters upstream of the sphere's center to 6.5 downstream, compared with 0.25 mm
+everywhere. The box has no eddy viscosity, nor has the reference. This is one position
+in one aorta, with one run of each kind. The velocity is compared from 1.5 diameters
+upstream of the center, where the box starts, to 5.5 downstream, at the points that lie
+in the flow of all runs named in one comparison; another choice of runs changes it by up
+to about 0.01. The force is its part along the vessel.
 
 ===============================  ==========  ========  ==========  ========
 Quantity                         Tube        Limit     Aorta       Limit
@@ -524,12 +532,13 @@ Quantity                         Tube        Limit     Aorta       Limit
 Force curve                      0.9%        1%        0.9%        2%
 Velocity, beat                   **0.17**    0.10      0.34        0.35
 Velocity, systole                0.07        -         **0.21**    0.16
-Velocity, beat, in mm/s          8.5         -         18          -
+Velocity, beat, in mm/s          8.4         -         18          -
 Velocity, systole, in mm/s       5.3         -         16          -
 Peak force                       6.07 mN     -         6.78 mN     -
 Its reference                    6.10 mN     -         6.78 mN     -
 Peak loss                        -           -         26.3 Pa     -
 Its reference                    -           -         26.4 Pa     -
+Loss curve                       -           -         3.9%        -
 Mass residual                    1.2e-4      1e-3      3.2e-4      1e-3
 Mass error over all beats        0.0002%     0.05%     0.001%      0.05%
 Pressure step at a side          1.0 Pa      5 Pa      0.6 Pa      5 Pa
@@ -543,30 +552,52 @@ Time of the reference            -           -         430 s       -
   of the aorta are 0.15 or 1.5 times the standard error of the two runs together, as for
   the two solvers above. Over the whole beat that is 0.35, so the 0.34 shows little: the
   scatter alone would give 0.24.
-* **The force and the pressure loss agree** within 1%, in about a quarter of the time.
-  0.375 mm everywhere takes 92 s for a beat and is 9% off in the force curve and 12% in
-  the peak loss, with a velocity of 0.43 and 0.26 in systole.
+* **The force curve and the peak pressure loss agree** within 1%, in about a quarter of
+  the time. The curve of the loss is 3.9% off, of which the scatter explains about 1.6%,
+  and its mean is 1.8% too low. In the tube the force across the vessel, up to 1.5 mN,
+  is 4.7% off, and the third lattice below changes it by 13%. In the aorta it was not
+  recorded.
+* 0.375 mm everywhere takes 92 s for a beat and is 9% off in the force curve and 12% in
+  the peak loss and in the loss curve. It has eddy viscosity, without which it diverged
+  in the tube; at 0.25 mm that alone makes 4% in the force curve and 5% in the peak
+  loss. Its velocity, 0.43 and 0.26 in systole, is from the table of the spacings, on
+  slightly fewer points. There the box has 0.35 and 0.21, and the limits are 0.37 and
+  0.17.
 * The error of the velocity in the tube is 4 - 11 mm/s at every phase. That is 1% of the
-  flow at its peak, and about 40% of it late in the beat, when 21 mm/s are left of 340.
+  flow past the sphere at its peak (340 mm/s), and about 40% of it at the end of the
+  beat, when 21 mm/s are left (59% of the 16 mm/s that flow without the sphere).
 * **The flow that enters the box** comes from the coarse lattice. Without the sphere the
   aorta differs from the reference by 8% of the flow; with 0.5 mm everywhere it is 9%.
-* **The coarse lattice upstream of the box is the main cause.** Tests in tubes, by
-  scripts that are not included here, show it. With 1 mm and a box of 0.5 mm that starts
-  at the inlet, the error falls from 0.19 to 0.003. A coarse gap of 6 or 10 mm between
-  the inlet and the sphere brings back 0.16 and 0.18. The small error that arrives at
-  the sphere grows in the wake from peak flow on. A longer box helps little: 0.14 from 3
-  diameters upstream, and 0.12 with 5 mm of coarse lattice left at each end of the tube.
+* **The error arises upstream of the sphere**, in the coarse lattice there and where the
+  flow passes from one lattice to the other. Tests in tubes, by scripts that are not
+  included here, show it. With 1 mm and a box of 0.5 mm, compared with 0.5 mm
+  everywhere, the error is 0.28 with a box as in the table, 0.19 with one that starts 5
+  mm behind the inlet and 0.003 with one that starts at the inlet, which
+  ``refinement.py`` itself does not allow. A coarse gap between the inlet and the sphere
+  brings back 0.14 - 0.18, whether it is 2, 6 or 10 mm long. With 0.5 and 0.25 mm in a
+  tube of half the size the error falls only from 0.08 to 0.03, and a gap of 1 or 3 mm
+  brings back 0.06. The aorta was not tested. The small error that arrives at the sphere
+  grows in the wake from peak flow on. A longer box helps little: 0.14 from 3 diameters
+  upstream, and 0.12 with 5 mm of coarse lattice left at each end of the tube.
 * **Beside the wall the coupling is of first order.** Where the vessel wall crosses the
   side of a box, the velocity in the next millimeter is off by about 5% of the mean
   speed, and the wall force by that of about 10 mm of tube at each side (steady flow in
   a tube of 10 mm). Do not read the wall shear within three coarse cells of such a side.
   Corrections lowered this error, but the flow past the sphere did not improve.
 * The mass that is lost where the wall crosses a side, up to 0.2% of the peak inflow in
-  the tube, goes back to the coarse nodes beside the box. In that one layer the pressure
-  is up to 6.6 Pa off. The pressure step in the table leaves this layer out.
+  the tube, goes back to the coarse nodes beside the box.
+* In that one layer of coarse nodes the mean pressure is 5.3 Pa off in the tube and 6.6
+  Pa in the aorta. The returned mass is not the main cause: in a short test the layer
+  was nearly as far off without it. The pressure step in the table leaves this layer
+  out, which was decided after the first run: its step, measured with the layer, was 7.5
+  Pa and missed the limit. Measured in this way, the final version would miss it too.
+* The upstream disc of the pressure loss crosses this side of the box. The error of the
+  layer is nearly the same with and without the sphere (6.6 and 6.5 Pa), so it cancels
+  in the loss. With a side 10 mm further upstream, tested with 1 and 0.5 mm, the peak
+  loss changed by less than 1%. Do not read a single pressure there.
 
-*A third lattice* in the tube, 0.125 mm from 0.8 diameters upstream of the sphere to 2
-downstream, compared with the box of 0.25 mm alone. Two beats are averaged:
+*A third lattice* in the tube, 0.125 mm from 0.8 diameters upstream of the sphere's
+center to 2 downstream, compared with the box of 0.25 mm alone. Two beats are averaged:
 
 =========================  =====================  =====
 Quantity                   Change                 Limit
@@ -576,8 +607,8 @@ Velocity, beat             **0.26** (13 mm/s)     0.15
 Velocity, systole          0.12 (9 mm/s)          -
 =========================  =====================  =====
 
-* The peak force falls from 6.07 to 5.99 mN, into the range of 5.9 - 6.1 mN to which the
-  uniform lattices extrapolate.
+* The peak force falls from 6.07 to 5.99 mN. The uniform lattices with the same wall
+  parameter extrapolate to 5.9 - 6.0 mN.
 * The standard error of the two beats is 0.12, too small to explain the change of the
   velocity.
 
@@ -586,7 +617,8 @@ Velocity, systole          0.12 (9 mm/s)          -
 moving sphere, which can only be slower:
 
 =======================================  =======  ===============
-Box, in diameters from the sphere        Nodes    Flow in a frame
+Box, in diameters from the sphere's       Nodes    Flow in a frame
+center
 =======================================  =======  ===============
 None                                     135,376  14.3 ms
 From 0.75 upstream to 1.25 downstream    181,200  3.8 ms
@@ -611,4 +643,5 @@ Sources of the published values
   19-70, and the tables of arXiv:1604.01814, arXiv:2506.06863 and arXiv:2205.05999. The
   low values are in Table 2 of arXiv:2411.00272.
 * Sphere at 100: the same tables, and Tian, J. Non-Newtonian Fluid Mech. 257 (2018)
-  13-21, for the tube whose wall moves.
+  13-21, for the tube whose wall moves. The length of the wake also from Table I of
+  arXiv:1608.04658, which quotes Johnson and Patel (0.88).

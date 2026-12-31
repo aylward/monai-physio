@@ -238,7 +238,7 @@ def return_lost(
 def record_lost(
     lost: wp.array(dtype=wp.float64), total: wp.array(dtype=wp.float64)
 ) -> None:
-    """Add the size of the returned mass to *total* and start a new count."""
+    """Add the returned mass, with its sign, to *total* and start a new count."""
     index = wp.tid()
     total[index] = total[index] + lost[index]
     lost[index] = wp.float64(0.0)
@@ -264,6 +264,8 @@ class LatticeLevel(WarpFlowLB):
         MONAIPhysioBase.__init__(self, class_name=self.__class__.__name__)
         started = time.perf_counter()
         self.parent = parent
+        #: The next finer level in this one, if any.
+        self.inner: Optional[LatticeLevel] = None
         self.density, self.viscosity = parent.density, parent.viscosity
         self.dt, self.outlets, self.margin = parent.dt, parent.outlets, 0.0
         self.spacing, self.substeps = parent.spacing / 2, parent.substeps * 2
@@ -383,6 +385,17 @@ class LatticeLevel(WarpFlowLB):
             len(self.lost),
             time.perf_counter() - started,
         )
+
+    def fluid_nodes(self) -> np.ndarray:
+        """Return whether each node lies in the fluid; see :class:`WarpFlowLB`.
+
+        The nodes in the boxes of the next finer level do: they hold its means after a
+        :meth:`WarpFlowRefinedLB.sync`.
+        """
+        fluid = super().fluid_nodes()
+        if self.inner is not None:
+            fluid[self.inner.covered.numpy()] = True
+        return fluid
 
     def _children(self, dense: np.ndarray, positions: np.ndarray) -> np.ndarray:
         """Return the eight fine nodes in the cells about *positions*, -1 if none."""
@@ -531,9 +544,8 @@ class LatticeLevel(WarpFlowLB):
         """Return two errors of the mean pressure at each interface in Pa.
 
         The first is the step from one side to the other that remains after the mean
-        gradient of both. The coarse layer outside the box is left out of it, since the
-        returned mass shows there; how far that layer is off is the second. They need a
-        :meth:`WarpFlowRefinedLB.sync`.
+        gradient of both, without the coarse layer beside the box; how far that layer is
+        off is the second. They need a :meth:`WarpFlowRefinedLB.sync`.
         """
         outermost, outer, near, first, second = (
             self.parent.rho[self.row_nodes].numpy().reshape(5, -1)
@@ -596,6 +608,8 @@ class WarpFlowRefinedLB(WarpFlowLB):
         flags[level.covered.numpy()] = 0
         parent.fluid_flag.assign(flags)
         parent.next_fluid_flag = wp.clone(parent.fluid_flag)
+        if self.levels:
+            self.levels[-1].inner = level
         self.levels.append(level)
         self.graph = None
         self.mass = self._total_mass()
@@ -805,9 +819,11 @@ class WarpFlowRefinedLB(WarpFlowLB):
     def sync(self) -> dict[str, Any]:
         """Wait for the queued launches; see :meth:`WarpFlowLB.sync`.
 
-        The balance and the largest speed are those of all lattices. ``"returned"``
-        is the net mass that each interface gave back, relative to that which crossed
-        the ports, by level.
+        The balance and the largest speed are those of all lattices.
+        ``"returned_m3_s"`` holds for each level an array with the net flow in m^3/s
+        that every interface gave back since the last call (gains and losses cancel),
+        and ``"balance_m3"`` the volume that the port flows and the moving wall do not
+        explain.
         """
         crossed = self.flux_sum.numpy()
         before, launches = self.mass, self._launches
@@ -880,6 +896,10 @@ class WarpFlowRefinedLB(WarpFlowLB):
     def force_links(self, faces: np.ndarray) -> list[tuple[wp.array, wp.array]]:
         """Return the links that some wall triangles cut on every lattice."""
         return [lattice.wall_links(faces) for lattice in self.lattices()]
+
+    def wall_force(self, faces: np.ndarray) -> np.ndarray:
+        """Return the force in N on some wall triangles; see :class:`WarpFlowLB`."""
+        return self.force(self.force_links(faces))
 
     def force(self, links: list[tuple[wp.array, wp.array]]) -> np.ndarray:
         """Return the force in N on the triangles of :meth:`force_links`."""

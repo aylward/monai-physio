@@ -206,6 +206,11 @@
        <h2>View the Tutorial 1 USD With the Newton Viewer</h2>
        <p>Play the animated heart USD in a lightweight Newton window, or from the monai-physio-view command.</p>
      </a>
+     <a class="mphysio-card" href="tutorials.html#tutorial-26-a-sphere-inserted-into-the-running-blood-flow-of-the-tutorial-13-aorta">
+       <span class="mphysio-card__number">26</span>
+       <h2>A Sphere Inserted Into the Running Blood Flow of the Tutorial 13 Aorta</h2>
+       <p>Insert, move and remove a sphere while the blood flows, and check the diverted flow against full simulations.</p>
+     </a>
    </section>
 
    <section class="mphysio-topic-section" aria-label="Documentation topics">
