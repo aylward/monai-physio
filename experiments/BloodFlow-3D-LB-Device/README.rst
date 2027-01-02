@@ -734,12 +734,84 @@ Control with 1 mm everywhere                            59%, 91%         > 5%
 * This is one vessel, one inflow and one ejection that starts from rest. The velocity in
   the wake was not compared.
 
+**The same run in two seconds** (``fast_refinement.py``). The runs above took 6 to 12 s.
+Two thirds of each step went into the small kernels that pass the flow from one lattice
+to the other, not into the flow. The limit was 5 s from the release of a sphere to both
+numbers, for spheres up to 10 mm. ``placements.py`` now uses this code, so the commands
+above give the results of this section.
+
+* The lattices act on each other through three kernels instead of seven, with one thread
+  for each population that crosses the side of a box.
+* Nodes away from walls have their own short kernel. Their upstream nodes are listed once
+  for each run of nodes that follow each other, 3% of the nodes, and not for each node:
+  the long lists pushed the flow out of the GPU's cache.
+* The force and the pressures stay on the GPU until the end of the run.
+* The finer lattices hold the cells beside a piece of the centerline, and not all cells
+  in an upright box. The first three steps keep the peaks of the force and the loss
+  within 0.03%. This one changes the force by up to 0.5% and the loss by up to 1.4%.
+
+The times are medians of five runs alone on the GPU, from merging the sphere into the
+vessel wall to both numbers, in a program that has loaded the vessel and compiled the
+kernels. If the run of the empty vessel is not there yet, it takes about as long again.
+The errors are against
+the references of the table above. The columns with 0.3 have the lattices of that table,
+those with 0.25 have 1.0, 0.5 and 0.25 mm:
+
+====  ===================  ========  =========  =====  =====  =====  =========
+Size  Place                Force     Loss       Time   Force  Loss   Time
+mm                         0.3       0.3        0.3    0.25   0.25   0.25
+====  ===================  ========  =========  =====  =====  =====  =========
+6     175 mm               +0.8%     +1.3%      1.7 s  -1.5%  +0.3%  2.9 s
+10    175 mm               -0.3%     +2.4%      2.1 s  -1.4%  +0.6%  4.2 s
+10    205 mm               -0.3%     +1.9%      2.1 s  -1.9%  +0.2%  4.1 s *
+10    177.4 mm             +0.1%     +2.4%      2.1 s  -1.3%  -0.1%  4.2 s *
+10    175 mm, 2.5 mm off   -0.3%     +2.5%      2.1 s  -1.6%  +0.5%  4.2 s *
+10    175 mm, 3.25 mm off  -0.0%     +2.6%      2.1 s  -1.6%  +0.5%  4.1 s *
+10    125 mm               +0.9%     +2.1%      2.5 s  -1.5%  -0.2%  **5.3 s**
+10    245 mm               +1.3%     +3.2%      2.2 s  -1.5%  -0.4%  4.6 s
+12    175 mm               +1.2%     +4.0%      2.3 s  -0.5%  +1.4%  4.8 s
+12    245 mm               +2.5%     **5.9%**   2.5 s  -0.7%  +0.1%  5.1 s
+13.5  125 mm               +2.0%     +3.2%      3.1 s  -0.4%  +0.6%  7.5 s
+13.5  175 mm               **5.5%**  **10.3%**  2.6 s  +1.4%  +4.9%  5.9 s
+====  ===================  ========  =========  =====  =====  =====  =========
+
+The times with a star are from one run.
+
+* **1.2 and 0.3 mm meets both limits at every place tested up to 10 mm**, with at most
+  2.5 s and an error of 3.2%. It misses the 5% for 12 mm at 245 mm and for 13.5 mm at
+  175 mm.
+* 1.0 and 0.25 mm keeps the 5% in all 12 cases; the closest is 13.5 mm at 175 mm with
+  4.9%. It misses the 5 s for 10 mm at 125 mm. Larger spheres had no limit of time. All
+  references but that closest one have the same 0.25 mm at the sphere, so the errors
+  leave out what 0.25 mm itself is off.
+* About 0.9 s of the 2.1 s are setup, in many small parts.
+* The empty run that several spheres share changes the loss by 0.5% at 10 mm and 1.7% at
+  6 mm, and by 0.4% and 0.8% with the finer boxes. At 13.5 mm it is 0.8% with 0.25 mm.
+  With 0.3 mm this check fails (4.7%, limit 1%), but the run with its own boxes, to
+  which it compares, is close to blowing up: its largest speed is 1.8 m/s.
+* **Large spheres are less stable than before with 0.3 mm.** For 12 mm at 245 mm the
+  loss still rises when the run ends, so its error is at least 5.9%. The largest speed is
+  then 1.2 m/s, against 0.85 m/s with the upright boxes and 0.8 m/s in the reference.
+* The controls still miss: +22% and +40% without the smaller box, +59% and +91% with 1 mm
+  everywhere.
+* Tried and left out: one kernel for all nodes saved 8% of the stepping, about 5% of the
+  run. Not tried: half precision, and a later start from a stored flow.
+* The run looks for a failure only at its end: at the speed of the last state and the
+  mass balance of the whole run. A disturbance that passes before is not noticed.
+* The boxes fit from 120 to 305 mm for 10 mm, to 335 mm for 6 mm and to 280 mm for 14 mm.
+  There is still no run in the arch.
+* The design follows XLB, the lattice-Boltzmann solver of Autodesk; see below.
+
 Sources of the published values
 -------------------------------
 
 * The coupling: Rohde, Kandhai, Derksen and van den Akker, "A generic, mass conservative
   local grid refinement technique for lattice-Boltzmann schemes", Int. J. Numer. Meth.
   Fluids 51 (2006), doi:10.1002/fld.1140. The time shift in the filling is our own.
+* The fused kernels and the separate ones for simple nodes: Mahmoud, Salehipour and
+  Meneghin, "Optimized GPU implementation of grid refinement in lattice Boltzmann
+  method", IPDPS 2024, and https://github.com/Autodesk/XLB (Apache 2.0). No code is taken
+  from it.
 * Sphere at a Reynolds number of 300: Johnson and Patel, J. Fluid Mech. 378 (1999)
   19-70, and the tables of arXiv:1604.01814, arXiv:2506.06863 and arXiv:2205.05999. The
   low values are in Table 2 of arXiv:2411.00272.

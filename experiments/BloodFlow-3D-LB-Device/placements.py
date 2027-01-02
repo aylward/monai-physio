@@ -1,9 +1,9 @@
 """Peak force and pressure loss of a sphere from one ejection, at several placements.
 
 A run starts from rest shortly before an ejection of the strongest of the three heart
-beats of the inflow, with the sphere as part of the vessel wall, and ends after the
-force and the pressure loss have peaked. The ``quick`` setting has a lattice of 1.2 mm
-with 0.6 mm in a box around the sphere and 0.3 mm in a smaller one; ``reference`` has
+beats of the inflow, with the sphere as part of the vessel wall, and ends about when
+the force and the pressure loss have peaked. The ``quick`` setting has a lattice of 1.2 mm
+with 0.6 mm in a piece of the vessel around the sphere and 0.3 mm in a smaller one; ``reference`` has
 0.25 mm everywhere. ``one_box`` and ``coarse`` are controls that must miss the limits,
 and the other settings show what the errors depend on.
 
@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from functools import partial
 from itertools import product
 from typing import Any, NamedTuple
 from unittest.mock import patch
@@ -34,9 +35,8 @@ import pyvista as pv
 import warp as wp
 from compare_spacing import DOWNSTREAM_MM, UPSTREAM_MM, load
 from device import sphere
-from refinement import WarpFlowRefinedLB
+from fast_refinement import Recorder, WarpFlowFastLB
 from run import OUTPUT
-from sampling import RefinedSampler
 from scipy.spatial import cKDTree
 
 from monai_physio.aorta import (
@@ -157,6 +157,11 @@ class Vessel:
         grid = grid[np.linalg.norm(grid, axis=2) <= 8.0]
         return (self.point_mm(arc_mm) + grid @ self.across(arc_mm)) * 1e-3
 
+    def between(self, low_mm: float, high_mm: float, points: np.ndarray) -> np.ndarray:
+        """Return which points (m) lie beside a piece of the centerline."""
+        arc = self.arc[cKDTree(self.points).query(points * 1e3)[1]]
+        return np.asarray((arc >= low_mm) & (arc <= high_mm))
+
     def box_m(self, low_mm: float, high_mm: float) -> tuple[np.ndarray, np.ndarray]:
         """Return the corners of the box around a piece of the lumen."""
         part = self.lumen[(self.lumen_arc >= low_mm) & (self.lumen_arc <= high_mm)]
@@ -186,10 +191,10 @@ def station_mm(place: Placement, centered: bool) -> float:
 
 def build(
     workflow: Any, inputs: dict[str, Any], geometry: dict[str, Any], how: Setting
-) -> WarpFlowRefinedLB:
+) -> WarpFlowFastLB:
     """Return the solver with the coarsest lattice only."""
     outlets = [n for n, port in geometry["ports"].items() if port["role"] == "outlet"]
-    with patch.object(workflow_simulate_flow_3d_lb, "WarpFlowLB", WarpFlowRefinedLB):
+    with patch.object(workflow_simulate_flow_3d_lb, "WarpFlowLB", WarpFlowFastLB):
         solver, _, _ = workflow._build_stepper(
             geometry,
             workflow._prepare_domain(geometry),
@@ -202,7 +207,7 @@ def build(
 
 
 def refine(
-    solver: WarpFlowRefinedLB,
+    solver: WarpFlowFastLB,
     vessel: Vessel,
     how: Setting,
     station: float,
@@ -214,7 +219,9 @@ def refine(
         spans_mm(diameter_mm)[: how.boxes], constants, strict=False
     ):
         low, high = (station + end for end in ends)
-        solver.refine([vessel.box_m(low, high)], constant)
+        solver.refine(
+            [vessel.box_m(low, high)], constant, partial(vessel.between, low, high)
+        )
 
 
 def run(name: str, setting: str, empty: bool, centered: bool) -> dict[str, Any]:
@@ -227,6 +234,7 @@ def run(name: str, setting: str, empty: bool, centered: bool) -> dict[str, Any]:
     geometry = inputs["geometry"]
     vessel, first = Vessel(geometry), geometry["surface"].n_cells
     gap_mm = 0.0
+    tic = time.perf_counter()
     if not empty:
         center = vessel.point_mm(place.arc_mm)
         center = center + place.off_axis_mm * vessel.across(place.arc_mm)[0]
@@ -235,11 +243,8 @@ def run(name: str, setting: str, empty: bool, centered: bool) -> dict[str, Any]:
         points, faces = sphere(place.diameter_mm)
         geometry = AortaProcessFlowLiveLB.with_device(geometry, points + center, faces)
 
-    tic = time.perf_counter()
     solver = build(workflow, inputs, geometry, how)
     refine(solver, vessel, how, station, place.diameter_mm)
-    wp.synchronize()
-    setup_s = time.perf_counter() - tic
 
     if not empty:
         arcs = place.arc_mm + np.array([UPSTREAM_MM, DOWNSTREAM_MM])
@@ -250,16 +255,16 @@ def run(name: str, setting: str, empty: bool, centered: bool) -> dict[str, Any]:
         arcs = np.arange(8.0, vessel.arc.max() - 8.0)
     lattices = solver.lattices()
     discs = [vessel.disc_m(arc) for arc in arcs]
-    sampler = RefinedSampler(lattices, np.concatenate(discs))
-    disc = np.repeat(np.arange(len(discs)), [len(points) for points in discs])
-    disc = disc[sampler.valid]
-    count = np.bincount(disc, minlength=len(discs))
-    links = []
-    if not empty:
-        links = solver.force_links(np.arange(first, geometry["surface"].n_cells))
+    steps = END_MS - how.start_ms
+    recorder = Recorder(
+        solver,
+        np.arange(first, geometry["surface"].n_cells),
+        np.concatenate(discs),
+        np.repeat(np.arange(len(discs)), [len(points) for points in discs]),
+        -(-steps // EVERY_MS),
+    )
 
     series, interval = inputs["inflow_m3_s"], inputs["inflow_interval_s"]
-    steps = END_MS - how.start_ms
     times_s = BEAT + (how.start_ms + np.arange(1, steps + 1)) * 1e-3
     inflow = ProcessFlowBoundaries.inlet_flow(
         AortaProcessFlow.beat_start_s(series, interval) + times_s,
@@ -267,19 +272,18 @@ def run(name: str, setting: str, empty: bool, centered: bool) -> dict[str, Any]:
         interval,
         workflow.flow_parameters.inflow_smoothing_s,
     )[0]
-    force, pressure, residual, mach = [], [], 0.0, 0.0
-    tic = time.perf_counter()
-    for start in range(0, steps, EVERY_MS):
-        for value in inflow[start : start + EVERY_MS]:
-            solver.launch(float(value))
-        step = solver.sync()
-        # The largest speed leaves out nodes without a number; the residual does not.
-        if not np.isfinite(step["residual"]) or step["mach"] > 0.3:
-            raise RuntimeError(f"Diverged {start + how.start_ms} ms after filling")
-        residual, mach = max(residual, step["residual"]), max(mach, step["mach"])
-        force.append(solver.force(links) if links else np.zeros(3))
-        sums = np.bincount(disc, sampler.pressure(), minlength=len(discs))
-        pressure.append(sums / count)
+    wp.synchronize()
+    setup_s, tic = time.perf_counter() - tic, time.perf_counter()
+    for count, value in enumerate(inflow, 1):
+        solver.launch(float(value))
+        if count % EVERY_MS == 0:
+            recorder.record()
+    step = solver.sync()
+    force, pressure = recorder.read()
+    run_s = time.perf_counter() - tic
+    # The largest speed leaves out nodes without a number; the residual does not.
+    if not np.isfinite(step["residual"]) or step["mach"] > 0.3:
+        raise RuntimeError("Diverged")
     report = {
         "placement": name,
         "setting": setting,
@@ -289,16 +293,16 @@ def run(name: str, setting: str, empty: bool, centered: bool) -> dict[str, Any]:
         "spacing_mm": [lattice.spacing * 1e3 for lattice in lattices],
         "nodes": [int(getattr(x, "computed", x.n)) for x in lattices],
         "setup_s": setup_s,
-        "run_s": time.perf_counter() - tic,
-        "residual": float(residual),
-        "mach": float(mach),
+        "run_s": run_s,
+        "residual": float(step["residual"]),
+        "mach": float(step["mach"]),
     }
     np.savez(
         OUTPUT / f"{record_name(name, setting, empty, centered)}.npz",
         time_ms=how.start_ms + EVERY_MS * np.arange(1, len(force) + 1),
-        force=np.array(force),
+        force=force,
         arc_mm=arcs,
-        pressure=np.array(pressure),
+        pressure=pressure,
         axis=vessel.point_mm(place.arc_mm + 1.0) - vessel.point_mm(place.arc_mm - 1.0),
         report=json.dumps(report),
     )

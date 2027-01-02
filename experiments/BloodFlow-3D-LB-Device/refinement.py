@@ -14,7 +14,7 @@ not read the wall shear within three coarse cells of the side of a box.
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Optional
 
 import numpy as np
@@ -258,9 +258,13 @@ class LatticeLevel(WarpFlowLB):
     """
 
     def __init__(
-        self, parent: WarpFlowLB, boxes: Sequence[Box], smagorinsky: float
+        self,
+        parent: WarpFlowLB,
+        boxes: Sequence[Box],
+        smagorinsky: float,
+        within: Optional[Callable[[np.ndarray], np.ndarray]] = None,
     ) -> None:
-        """Build the level for the nodes of *parent* in the boxes (corners in m)."""
+        """Build the level; see :meth:`WarpFlowRefinedLB.refine`."""
         MONAIPhysioBase.__init__(self, class_name=self.__class__.__name__)
         started = time.perf_counter()
         self.parent = parent
@@ -291,6 +295,10 @@ class LatticeLevel(WarpFlowLB):
             low = np.clip(low, 0, cells).astype(int)
             high = np.clip(high + 1, 0, cells).astype(int)
             refined[tuple(slice(a, b) for a, b in zip(low, high, strict=True))] = True
+        if within is not None:
+            chosen = np.argwhere(refined)
+            points = parent.origin + chosen * parent.spacing
+            refined[tuple(chosen.T)] = within(points)
         if not refined[tuple(parent.nodes.T)].any():
             raise ValueError("The boxes contain no lattice node")
         near = binary_dilation(refined, EVERY_NEIGHBOR)
@@ -592,17 +600,21 @@ class WarpFlowRefinedLB(WarpFlowLB):
         super().__init__(*arguments, **options)
 
     def refine(
-        self, boxes: Sequence[Box], smagorinsky: Optional[float] = None
+        self,
+        boxes: Sequence[Box],
+        smagorinsky: Optional[float] = None,
+        within: Optional[Callable[[np.ndarray], np.ndarray]] = None,
     ) -> LatticeLevel:
         """Halve the spacing of the finest lattice in some boxes.
 
         Args:
             boxes: Lower and upper corner of each box in m. Boxes may overlap.
             smagorinsky: Constant of the new level; that of the solver if omitted.
+            within: Returns which points (m) in the boxes to refine; all if omitted.
         """
         parent: Any = self.levels[-1] if self.levels else self
         constant = self.smagorinsky if smagorinsky is None else smagorinsky
-        level = LatticeLevel(parent, boxes, constant)
+        level = LatticeLevel(parent, boxes, constant, within)
         level.fill(parent.populations[0])
         flags = parent.fluid_flag.numpy()
         flags[level.covered.numpy()] = 0
